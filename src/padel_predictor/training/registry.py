@@ -43,6 +43,10 @@ logger = get_logger(__name__)
 MODEL_FILENAME = "model.joblib"
 
 
+class RegistryUnavailableError(RuntimeError):
+    """The registry could not be read, which is not the same as holding no champion."""
+
+
 @dataclass(frozen=True)
 class ModelHandle:
     """A loaded model plus the provenance the UI and API report."""
@@ -121,7 +125,14 @@ def start_run(
 
 
 def load_champion(settings: Settings | None = None) -> ModelHandle | None:
-    """Load the model carrying the champion alias, or ``None`` if there is none."""
+    """Load the model carrying the champion alias, or ``None`` if there is none.
+
+    Raises:
+        RegistryUnavailableError: the registry could not be asked. That must
+            not read as an empty registry: the training pipeline would then
+            register the provider's Elo as the first champion and move the
+            alias off the model being served.
+    """
     settings = settings or get_settings()
     if _backend(settings) == "wandb":
         return _wandb_load(settings)
@@ -237,9 +248,17 @@ def _wandb_load(settings: Settings) -> ModelHandle | None:
     path = _wandb_path(settings, api, settings.model_alias)
     try:
         artifact = api.artifact(path, type="model")
-    except Exception as exc:  # noqa: BLE001 -- a missing alias is the normal first-run case
-        logger.info("no model at %s yet (%s)", path, type(exc).__name__)
+    except ValueError as exc:
+        # W&B answers a missing project, artifact or alias with a ValueError
+        # saying "... not found ...": the normal first run of a registry.
+        if "not found" not in str(exc):
+            raise RegistryUnavailableError(f"could not read {path}: {exc}") from exc
+        logger.info("no model at %s yet (%s)", path, exc)
         return None
+    except Exception as exc:  # noqa: BLE001 -- network, auth or server errors
+        raise RegistryUnavailableError(
+            f"could not read {path}: {type(exc).__name__}: {exc}"
+        ) from exc
     with tempfile.TemporaryDirectory() as tmp:
         model = joblib.load(Path(artifact.download(root=tmp)) / MODEL_FILENAME)
     producer = artifact.logged_by()

@@ -667,3 +667,64 @@ def test_without_the_provider_first_the_first_trained_model_is_promoted(settings
     assert result.promoted
     assert result.model_version == "v1"
     assert "no champion registered yet" in result.reason
+
+
+# --------------------------------------------------------------------------- #
+# Reading the champion from W&B
+# --------------------------------------------------------------------------- #
+class _FailingApi:
+    """Stands in for ``wandb.Api``; ``artifact`` raises the given error."""
+
+    default_entity = "someone"
+    error: Exception = RuntimeError("unset")
+
+    def artifact(self, path, type=None):  # noqa: A002 -- the wandb signature
+        raise self.error
+
+
+@pytest.fixture
+def wandb_settings(monkeypatch):
+    import wandb
+
+    monkeypatch.setenv("PADEL_TRACKING", "wandb")
+    monkeypatch.setattr(wandb, "Api", _FailingApi)
+    from padel_predictor.common.config import Settings
+
+    return Settings()
+
+
+def test_a_missing_champion_alias_reads_as_an_empty_registry(wandb_settings, monkeypatch):
+    monkeypatch.setattr(
+        _FailingApi,
+        "error",
+        ValueError("artifact 'padel-match-winner:champion' not found in 'someone/padel-predictor'"),
+    )
+    assert registry.load_champion(wandb_settings) is None
+
+
+@pytest.mark.parametrize(
+    "error",
+    [ConnectionError("connection reset"), ValueError("Unable to parse response data")],
+)
+def test_a_registry_that_cannot_be_read_is_not_an_empty_one(wandb_settings, monkeypatch, error):
+    """Else a W&B outage during training would replace the served champion."""
+    monkeypatch.setattr(_FailingApi, "error", error)
+    with pytest.raises(registry.RegistryUnavailableError):
+        registry.load_champion(wandb_settings)
+
+
+def test_training_stops_instead_of_replacing_an_unreadable_champion(monkeypatch):
+    from padel_predictor.features import pipeline as feature_pipeline
+
+    end = dt.datetime.now(dt.UTC).date()
+    feature_pipeline.backfill(end - dt.timedelta(days=200), end - dt.timedelta(days=1))
+
+    def unreadable(settings=None):
+        raise registry.RegistryUnavailableError("W&B is down")
+
+    registered = []
+    monkeypatch.setattr(registry, "load_champion", unreadable)
+    monkeypatch.setattr(registry, "register_first_champion", lambda *a, **k: registered.append(a))
+    with pytest.raises(registry.RegistryUnavailableError):
+        pipeline.run()
+    assert registered == []
