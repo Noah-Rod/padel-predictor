@@ -434,7 +434,7 @@ nothing; the error names the `--start` of the first chunk that was not stored.
 | --- | --- | --- |
 | Feature workflow timeout | 120 min (`timeout-minutes`) | fits a one-year paid backfill; GitHub's own ceiling is 6 h per job |
 | Training / inference / deploy timeout | 45 / 20 / 20 min | a stuck run fails instead of blocking the next one |
-| Concurrency | one run per pipeline (`concurrency` groups, not cancelled) | two runs must never write the feature store at once |
+| Concurrency | one run per pipeline (`concurrency` groups); feature and training runs queue, a new inference or deploy run cancels the one in progress | two runs must never write the feature store at once; an older inference run or rollout is not worth finishing |
 | Minutes | free for this public repository on standard runners | |
 | Schedules | can start late under load; GitHub disables them after 60 days without repository activity | every workflow also has `workflow_dispatch` |
 | Training trigger | `workflow_run` after a *successful* feature run, plus Monday 05:30 UTC | a failed feature run never retrains |

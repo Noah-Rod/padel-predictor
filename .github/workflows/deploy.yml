@@ -73,11 +73,10 @@ jobs:
         if: steps.names.outputs.registry != ''
         uses: google-github-actions/auth@v2
         with:
-          # Keyless (deploy/gcp-setup.sh sets it up). Only without it does a
-          # GCP_SA_KEY secret log in instead: the action refuses both at once.
+          # Keyless only (deploy/gcp-setup.sh sets it up): no key to leak, and a
+          # GCP_SA_KEY secret kept for a gs:// store does not get in the way.
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
-          credentials_json: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER == '' && secrets.GCP_SA_KEY || '' }}
           token_format: access_token
 
       - name: Log in to Artifact Registry
@@ -133,7 +132,6 @@ jobs:
         with:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
-          credentials_json: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER == '' && secrets.GCP_SA_KEY || '' }}
 
       - name: Set up gcloud
         uses: google-github-actions/setup-gcloud@v2

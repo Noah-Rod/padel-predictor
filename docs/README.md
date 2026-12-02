@@ -8,7 +8,7 @@ must live here under exactly these names.
 | `proposal.pdf` | Thu 01.10.2026, 23:59 | Max. 2 pages. Problem statement · originality & motivation · data source & features · system design (with the FTI diagram embedded). Also submitted on ILIAS. |
 | `ms2_summary.pdf` | Thu 05.11.2026, 23:59 | Max. 2 pages. What MS2 achieved + a numbered response to every MS1 review point. |
 | `ms3_summary.pdf` | Thu 03.12.2026, 23:59 | Max. 2 pages. What MS3 achieved + a numbered response to every MS2 review point. |
-| `ms4_summary.pdf` | Sat 10.01.2027, 23:59 | Max. 2 pages. What changed in MS4 + a numbered response to every MS3 review point. |
+| `ms4_summary.pdf` | Sun 10.01.2027, 23:59 | Max. 2 pages. What changed in MS4 + a numbered response to every MS3 review point. |
 
 The repository is graded at the **last commit before each deadline**, so commit
 the PDF before 23:59 — not the morning after.
