@@ -14,6 +14,7 @@ import pandas as pd
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field, field_validator
 
+from padel_predictor import __version__, build_info
 from padel_predictor.common.config import get_pipeline_config, get_settings
 from padel_predictor.common.logging import get_logger
 from padel_predictor.inference.predict import (
@@ -61,7 +62,7 @@ async def lifespan(app: FastAPI):  # noqa: ARG001 -- FastAPI passes the app
 app = FastAPI(
     title="Padel Predictor",
     description="Predicts the winner of a professional padel match.",
-    version="0.1.0",
+    version=__version__,
     lifespan=lifespan,
 )
 
@@ -84,13 +85,18 @@ class MatchupRequest(BaseModel):
 
 @app.get("/health")
 def health() -> dict[str, Any]:
-    """Liveness and readiness, including the deployed model version."""
+    """Liveness and readiness: which build is deployed and which model it serves."""
     ready = _State.predictor is not None
+    build = build_info()
+    train_end = _State.predictor.handle.train_end if ready else None
     return {
         "status": "ok" if ready else "degraded",
+        "app_version": build["version"],
+        "git_sha": build["git_sha"],
         "model_loaded": ready,
         "model_name": _State.predictor.handle.name if ready else None,
         "model_version": _State.predictor.model_version if ready else None,
+        "model_trained_to": None if train_end is None else train_end.isoformat(),
         "matches_in_history": 0 if _State.history is None else len(_State.history),
         "detail": _State.error,
     }

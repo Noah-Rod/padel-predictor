@@ -54,6 +54,8 @@ class ModelHandle:
     run_id: str | None = None
     #: The last match the model was trained on; ``None`` when it was not recorded.
     train_end: pd.Timestamp | None = None
+    #: What was recorded with the model: its test metrics and promotion reason.
+    metadata: dict[str, Any] = field(default_factory=dict)
 
     @property
     def uri(self) -> str:
@@ -221,6 +223,7 @@ class _WandbRun:
             version=version,
             alias=self.settings.model_alias if promote else "latest",
             run_id=self.run_id,
+            metadata=dict(metadata),
         )
 
     def finish(self) -> None:
@@ -252,6 +255,7 @@ def _wandb_load(settings: Settings) -> ModelHandle | None:
         alias=settings.model_alias,
         run_id=producer.id if producer is not None else None,
         train_end=parse_train_end(train_end),
+        metadata=dict(artifact.metadata or {}),
     )
 
 
@@ -310,6 +314,7 @@ class _LocalRun:
             version=version,
             alias=self.settings.model_alias if promote else "latest",
             run_id=self.run_id,
+            metadata=dict(metadata),
         )
 
     def finish(self) -> None:
@@ -339,4 +344,5 @@ def _local_load(settings: Settings) -> ModelHandle | None:
         alias=settings.model_alias,
         run_id=metadata.get("run_id"),
         train_end=parse_train_end(train_end),
+        metadata=metadata,
     )

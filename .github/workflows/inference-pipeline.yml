@@ -56,3 +56,20 @@ jobs:
 
       - name: Predict
         run: uv run padel inference-pipeline | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Monitor drift and the live record
+        # The champion's inputs against its training rows, and its stored
+        # predictions against the results; logged to W&B as a monitoring run.
+        # A drift is a warning on the run, not a failure: the predictions above
+        # are stored either way. A monitoring problem must not hide them either.
+        continue-on-error: true
+        run: |
+          echo "## Monitoring" >> "$GITHUB_STEP_SUMMARY"
+          uv run padel monitor | tee monitoring.md | tee -a "$GITHUB_STEP_SUMMARY"
+          headline=$(head -n 1 monitoring.md | sed 's/\*\*//g')
+          if grep -q '^\*\*Drift: significant' monitoring.md; then
+            echo "::warning title=Feature drift::${headline}"
+          fi
+          if grep -q '^\*\*Performance: worse' monitoring.md; then
+            echo "::warning title=Live performance::The stored predictions score worse than the champion did on its test set."
+          fi

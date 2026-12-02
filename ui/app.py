@@ -1,11 +1,12 @@
 """Streamlit front end.
 
-Three views on one page: the upcoming matches with the champion's prediction,
-a matchup builder for any four players, and the track record of the stored
-predictions. The model and the store are loaded in this process, so the same
-file runs next to the API in Docker Compose and alone on a single-container
-host. Everything it shows is computed in
-:mod:`padel_predictor.inference.dashboard`; this file only lays it out.
+Four views on one page: the upcoming matches with the champion's prediction,
+a matchup builder for any four players, the track record of the stored
+predictions, and the monitoring of the champion's inputs. The model and the
+store are loaded in this process, so the same file runs next to the API in
+Docker Compose and alone on a single-container host such as Cloud Run.
+Everything it shows is computed in :mod:`padel_predictor.inference.dashboard`
+and :mod:`padel_predictor.inference.monitoring`; this file only lays it out.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
+from padel_predictor import build_info
 from padel_predictor.common.config import get_pipeline_config, get_settings
 from padel_predictor.inference.dashboard import (
     Dashboard,
@@ -22,9 +24,18 @@ from padel_predictor.inference.dashboard import (
     team_comparison,
     weekly_performance,
 )
+from padel_predictor.inference.monitoring import (
+    MODERATE,
+    NOT_JUDGED,
+    PREDICTION,
+    SIGNIFICANT,
+    STABLE,
+    MonitoringReport,
+    build_report,
+)
 from padel_predictor.inference.predict import ModelNotAvailableError
 
-VIEWS = ("Upcoming matches", "Matchup builder", "Track record")
+VIEWS = ("Upcoming matches", "Matchup builder", "Track record", "Monitoring")
 TIER_LABELS = {
     "major": "Major",
     "finals": "Finals",
@@ -39,6 +50,21 @@ TIER_LABELS = {
 REFRESH_AFTER = "1h"
 MODEL_COLOUR = "#2a78d6"
 BASELINE_COLOUR = "#8a8984"
+STATUS_COLOURS = {
+    STABLE: MODEL_COLOUR,
+    MODERATE: "#d08b1f",
+    SIGNIFICANT: "#c8423b",
+    NOT_JUDGED: BASELINE_COLOUR,
+}
+INPUT_LABELS = {
+    "elo_diff": "In-house Elo",
+    "rank_points_diff": "Ranking points",
+    "form_diff": "Recent form",
+    "rest_days_diff": "Rest days",
+    "partnership_diff": "Matches as a pair",
+    "tier_level": "Event tier",
+    PREDICTION: "Favourite's predicted chance",
+}
 
 st.set_page_config(page_title="Padel Predictor", page_icon="🎾", layout="wide")
 
@@ -66,6 +92,15 @@ def _predict(
         "played_at": row["played_at"],
         "rank_points_diff": float(row["rank_points_diff"]),
     }
+
+
+@st.cache_data(show_spinner=False)
+def _monitoring(loaded_at: str) -> MonitoringReport:
+    """The drift report of the loaded store; cached per data load."""
+    dash = _dashboard()
+    return build_report(
+        dash.predictor, dash.features, dash.scored, get_pipeline_config(), now=dash.loaded_at
+    )
 
 
 def _tiers() -> list[str]:
@@ -487,6 +522,108 @@ def _track_record_view(dash: Dashboard) -> None:
     )
 
 
+def _monitoring_view(dash: Dashboard) -> None:
+    report = _monitoring(dash.loaded_at.isoformat())
+    banner = {SIGNIFICANT: st.error, MODERATE: st.warning, NOT_JUDGED: st.info}
+    banner.get(report.status, st.success)(report.headline(INPUT_LABELS))
+
+    first, second, third, fourth = st.columns(4)
+    first.metric("Champion trained on", f"{report.reference_rows:,} matches")
+    second.metric(
+        f"Last {report.window_days} days",
+        f"{report.current_rows:,} matches",
+        help=f"{report.scheduled_rows:,} of them scheduled, served by the champion now.",
+    )
+    live = report.live
+    if live.get("matches", 0):
+        delta = (
+            None
+            if report.expected_log_loss is None
+            else f"{live['log_loss'] - report.expected_log_loss:+.3f} against its test set"
+        )
+        third.metric(
+            f"Live log loss ({int(live['matches']):,} scored)",
+            f"{live['log_loss']:.3f}",
+            delta=delta,
+            delta_color="inverse",
+        )
+    else:
+        third.metric("Live log loss", "n/a", help="No stored prediction has a result yet.")
+    fourth.metric(
+        "Last finished match",
+        "-" if report.last_finished_match is None else f"{report.last_finished_match:%d.%m.%Y}",
+        help="Newest ranking dated "
+        + ("-" if report.newest_ranking is None else f"{report.newest_ranking:%d.%m.%Y}"),
+    )
+    if report.performance_alert:
+        st.warning(
+            "The stored predictions of the window score worse than the champion did on "
+            f"its test set, by more than {report.max_log_loss_increase:g} log loss."
+        )
+
+    if report.drift.empty:
+        st.caption("Nothing to compare yet: the store has no feature rows on one of the sides.")
+        return
+
+    st.subheader("How far each input moved")
+    moderate, significant = report.thresholds
+    drift = report.drift.assign(label=report.drift["feature"].map(INPUT_LABELS))
+    bars = (
+        alt.Chart(drift)
+        .mark_bar(cornerRadiusTopRight=4, cornerRadiusBottomRight=4, size=18)
+        .encode(
+            y=alt.Y("label:N", title=None, sort=None, axis=alt.Axis(labelLimit=240)),
+            x=alt.X("psi:Q", title="Population stability index"),
+            color=alt.Color(
+                "status:N",
+                title=None,
+                scale=alt.Scale(domain=list(STATUS_COLOURS), range=list(STATUS_COLOURS.values())),
+                legend=alt.Legend(orient="top"),
+            ),
+            tooltip=[
+                alt.Tooltip("label:N", title="Input"),
+                alt.Tooltip("psi:Q", title="PSI", format=".3f"),
+                alt.Tooltip("status:N", title="Status"),
+                alt.Tooltip("reference_mean:Q", title="Mean, trained on", format=".3f"),
+                alt.Tooltip("current_mean:Q", title="Mean, now", format=".3f"),
+            ],
+        )
+    )
+    rules = (
+        alt.Chart(pd.DataFrame({"psi": [moderate, significant]}))
+        .mark_rule(strokeDash=[4, 4], color=BASELINE_COLOUR)
+        .encode(x="psi:Q")
+    )
+    st.altair_chart(bars + rules, width="stretch")
+    st.caption(
+        f"Each input of the last {report.window_days} days, played and scheduled, against "
+        f"the champion's last {report.reference_rows:,} training matches "
+        f"({report.reference_start:%d.%m.%Y} to {report.reference_end:%d.%m.%Y}). "
+        f"Below {moderate:g} is stable, from {significant:g} significant drift. "
+        "Drift is a reason to look at the source, not to retrain: training runs after "
+        "every feature run anyway."
+    )
+    with st.expander("The numbers as a table"):
+        st.dataframe(
+            drift[["label", "psi", "status", "reference_mean", "current_mean"]].rename(
+                columns={
+                    "label": "Input",
+                    "psi": "PSI",
+                    "status": "Status",
+                    "reference_mean": "Mean, trained on",
+                    "current_mean": "Mean, now",
+                }
+            ),
+            hide_index=True,
+            width="stretch",
+            column_config={
+                "PSI": st.column_config.NumberColumn(format="%.3f"),
+                "Mean, trained on": st.column_config.NumberColumn(format="%.3f"),
+                "Mean, now": st.column_config.NumberColumn(format="%.3f"),
+            },
+        )
+
+
 def main() -> None:
     st.title("🎾 Padel Predictor")
     st.caption(
@@ -517,7 +654,15 @@ def main() -> None:
     if fourth.button("Reload now", help="Read the store and the champion again"):
         _dashboard.clear()
         _predict.clear()
+        _monitoring.clear()
         st.rerun()
+    build = build_info()
+    trained_to = dash.predictor.handle.train_end
+    st.caption(
+        f"Champion {dash.predictor.handle.name}:{dash.predictor.model_version}"
+        + ("" if trained_to is None else f", trained on matches up to {trained_to:%d.%m.%Y}")
+        + f" · app {build['version']}, build {build['git_sha_short']}"
+    )
 
     st.session_state.setdefault("view", VIEWS[0])
     view = st.segmented_control("View", VIEWS, key="view", label_visibility="collapsed")
@@ -525,6 +670,8 @@ def main() -> None:
         _builder_view(dash)
     elif view == "Track record":
         _track_record_view(dash)
+    elif view == "Monitoring":
+        _monitoring_view(dash)
     else:
         _upcoming_view(dash)
 

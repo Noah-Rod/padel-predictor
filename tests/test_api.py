@@ -50,6 +50,19 @@ def test_health_reports_the_deployed_model_version(client):
     assert body["model_version"] == "3"
 
 
+def test_health_reports_the_deployed_build(client, monkeypatch):
+    """The commit baked into the image tells which code serves the model."""
+    monkeypatch.setenv("PADEL_GIT_SHA", "0123456789abcdef0123456789abcdef01234567")
+    body = client.get("/health").json()
+    assert body["git_sha"] == "0123456789abcdef0123456789abcdef01234567"
+    assert body["app_version"] == api.app.version
+
+
+def test_health_reports_an_unknown_build_outside_the_image(client, monkeypatch):
+    monkeypatch.delenv("PADEL_GIT_SHA", raising=False)
+    assert client.get("/health").json()["git_sha"] == "unknown"
+
+
 def test_health_is_degraded_but_answering_without_a_model(unready_client):
     """Observability first: an unready service must still explain itself."""
     response = unready_client.get("/health")

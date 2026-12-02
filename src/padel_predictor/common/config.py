@@ -196,6 +196,28 @@ class InferenceConfig(BaseModel):
     horizon_days: int = 7
 
 
+class MonitoringConfig(BaseModel):
+    # `padel monitor` compares the feature rows of the last `window_days`, plus
+    # the scheduled matches being served, with the rows the champion was trained on.
+    window_days: int = 28
+    # The reference is the champion's training rows of its last `reference_days`:
+    # Elo spreads and partnership counts grow with history, so the first seasons
+    # would make them look drifted forever.
+    reference_days: int = 365
+    # Fewer rows than this on either side: no verdict, the estimate is too noisy.
+    min_rows: int = 50
+    # Population stability index: below `psi_moderate` stable, from it moderate,
+    # from `psi_significant` significant drift.
+    psi_moderate: float = 0.1
+    psi_significant: float = 0.25
+    # Bins per feature, cut at the reference's quantiles. A feature with at most
+    # this many distinct values gets one bin per value.
+    bins: int = 10
+    # The live log loss may exceed the champion's test log loss by this much
+    # (over at least `min_rows` scored matches) before the report flags it.
+    max_log_loss_increase: float = 0.05
+
+
 class PipelineConfig(BaseModel):
     """Typed view of ``config/settings.yaml``."""
 
@@ -203,6 +225,7 @@ class PipelineConfig(BaseModel):
     features: FeatureConfig = Field(default_factory=FeatureConfig)
     training: TrainingConfig = Field(default_factory=TrainingConfig)
     inference: InferenceConfig = Field(default_factory=InferenceConfig)
+    monitoring: MonitoringConfig = Field(default_factory=MonitoringConfig)
 
 
 def _settings_file() -> Path | None:

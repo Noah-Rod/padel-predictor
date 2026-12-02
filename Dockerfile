@@ -1,5 +1,7 @@
 # Single image, three entrypoints: the pipelines, the API and the UI all run the
 # same code. Dependencies come from uv.lock, so the image is reproducible.
+# The deploy workflow passes the commit as GIT_SHA, so the running service can
+# say which build it is (the API's /health, the front end's caption).
 
 # --- build stage: compilers are needed here only -------------------------------
 # hopsworks -> pyjks -> twofish ships as source only and needs a C compiler.
@@ -54,6 +56,10 @@ EXPOSE 8000 8501
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
     CMD python -c "import httpx,os,sys; \
 sys.exit(0 if httpx.get(f\"http://localhost:{os.getenv('PADEL_API_PORT','8000')}/health\", timeout=4).status_code==200 else 1)"
+
+# Last, so a new commit rebuilds only this layer.
+ARG GIT_SHA=unknown
+ENV PADEL_GIT_SHA=${GIT_SHA}
 
 # Default: the prediction API. Override the command to run a pipeline or the UI:
 #   docker run --rm padel-predictor padel feature-pipeline

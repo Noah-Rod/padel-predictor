@@ -11,6 +11,7 @@ developer all start the same code the same way::
     padel training-window
     padel elo-k
     padel inference-pipeline
+    padel monitor
     padel matchup --team-a "Player 01,Player 02" --team-b "Player 03,Player 04"
     padel serve
 """
@@ -141,6 +142,18 @@ def inference_pipeline() -> None:
 
     result = pipeline.run()
     typer.echo(result.summary())
+
+
+@app.command("monitor")
+def monitor(
+    track: bool = typer.Option(
+        True, "--track/--no-track", help="Log the report as a monitoring run (never as a model)."
+    ),
+) -> None:
+    """Feature and prediction drift against the champion's training rows, and its live record."""
+    from padel_predictor.inference import monitoring
+
+    typer.echo(monitoring.run(track=track).to_markdown())
 
 
 @app.command("matchup")

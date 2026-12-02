@@ -98,3 +98,20 @@ def test_track_record_says_so_when_nothing_is_scored_yet(live_store):
     app.segmented_control(key="view").set_value("Track record").run()
     assert not app.exception
     assert "No stored prediction has a result yet" in app.info[0].value
+
+
+def test_monitoring_view_shows_the_drift_of_every_input(live_store):
+    app = run_app()
+    app.segmented_control(key="view").set_value("Monitoring").run()
+    assert not app.exception
+    banners = [*app.success, *app.warning, *app.error, *app.info]
+    assert any(b.value.startswith("Drift:") for b in banners)
+    assert not any("elo_diff" in b.value for b in banners)
+    assert [m.label for m in app.metric][4] == "Champion trained on"
+
+
+def test_page_says_which_build_and_model_are_deployed(live_store, monkeypatch):
+    monkeypatch.setenv("PADEL_GIT_SHA", "abcdef0123456789")
+    app = run_app()
+    assert not app.exception
+    assert any("build abcdef0" in c.value for c in app.caption)
