@@ -530,24 +530,34 @@ def _monitoring_view(dash: Dashboard) -> None:
     banner.get(report.status, st.success)(report.headline(INPUT_LABELS))
 
     first, second, third, fourth = st.columns(4)
-    first.metric("Champion trained on", f"{report.reference_rows:,} matches")
+    first.metric(
+        "Reference",
+        f"{report.reference_rows:,} matches",
+        help=f"What the inputs are compared with: {report.reference_description()}.",
+    )
     second.metric(
         f"Last {report.window_days} days",
         f"{report.current_rows:,} matches",
         help=f"{report.scheduled_rows:,} of them scheduled, served by the champion now.",
     )
-    live = report.live
-    if live.get("matches", 0):
+    own, live = report.live_champion, report.live
+    if own.get("matches", 0):
         delta = (
             None
             if report.expected_log_loss is None
-            else f"{live['log_loss'] - report.expected_log_loss:+.3f} against its test set"
+            else f"{own['log_loss'] - report.expected_log_loss:+.3f} against its test set"
         )
+        third.metric(
+            f"Live log loss, {report.model_version} ({int(own['matches']):,} scored)",
+            f"{own['log_loss']:.3f}",
+            delta=delta,
+            delta_color="inverse",
+        )
+    elif live.get("matches", 0):
         third.metric(
             f"Live log loss ({int(live['matches']):,} scored)",
             f"{live['log_loss']:.3f}",
-            delta=delta,
-            delta_color="inverse",
+            help=f"Made by earlier champions; {report.model_version} has no scored match yet.",
         )
     else:
         third.metric("Live log loss", "n/a", help="No stored prediction has a result yet.")
@@ -559,8 +569,8 @@ def _monitoring_view(dash: Dashboard) -> None:
     )
     if report.performance_alert:
         st.warning(
-            "The stored predictions of the window score worse than the champion did on "
-            f"its test set, by more than {report.max_log_loss_increase:g} log loss."
+            f"The champion's own stored predictions of the window score worse than it did "
+            f"on its test set, by more than {report.max_log_loss_increase:g} log loss."
         )
 
     if report.drift.empty:
@@ -570,11 +580,12 @@ def _monitoring_view(dash: Dashboard) -> None:
     st.subheader("How far each input moved")
     moderate, significant = report.thresholds
     drift = report.drift.assign(label=report.drift["feature"].map(INPUT_LABELS))
+    y = alt.Y("label:N", title=None, sort=None, axis=alt.Axis(labelLimit=240))
     bars = (
         alt.Chart(drift)
         .mark_bar(cornerRadiusTopRight=4, cornerRadiusBottomRight=4, size=18)
         .encode(
-            y=alt.Y("label:N", title=None, sort=None, axis=alt.Axis(labelLimit=240)),
+            y=y,
             x=alt.X("psi:Q", title="Population stability index"),
             color=alt.Color(
                 "status:N",
@@ -585,34 +596,44 @@ def _monitoring_view(dash: Dashboard) -> None:
             tooltip=[
                 alt.Tooltip("label:N", title="Input"),
                 alt.Tooltip("psi:Q", title="PSI", format=".3f"),
+                alt.Tooltip("noise:Q", title="Sampling noise", format=".3f"),
                 alt.Tooltip("status:N", title="Status"),
-                alt.Tooltip("reference_mean:Q", title="Mean, trained on", format=".3f"),
+                alt.Tooltip("reference_mean:Q", title="Mean, reference", format=".3f"),
                 alt.Tooltip("current_mean:Q", title="Mean, now", format=".3f"),
             ],
         )
+    )
+    # Where sampling alone would reach: a bar has to pass its tick to count.
+    noise = (
+        alt.Chart(drift)
+        .mark_tick(color="#1f1f1f", thickness=2, size=14)
+        .encode(y=y, x="noise:Q", tooltip=[alt.Tooltip("noise:Q", title="Noise", format=".3f")])
     )
     rules = (
         alt.Chart(pd.DataFrame({"psi": [moderate, significant]}))
         .mark_rule(strokeDash=[4, 4], color=BASELINE_COLOUR)
         .encode(x="psi:Q")
     )
-    st.altair_chart(bars + rules, width="stretch")
+    st.altair_chart(bars + noise + rules, width="stretch")
     st.caption(
         f"Each input of the last {report.window_days} days, played and scheduled, against "
-        f"the champion's last {report.reference_rows:,} training matches "
+        f"{report.reference_description()} "
         f"({report.reference_start:%d.%m.%Y} to {report.reference_end:%d.%m.%Y}). "
-        f"Below {moderate:g} is stable, from {significant:g} significant drift. "
-        "Drift is a reason to look at the source, not to retrain: training runs after "
-        "every feature run anyway."
+        f"The tick is the sampling noise: what {report.null_quantile:.0%} of random samples "
+        "of the reference of the same size stay below. A bar counts as drift only past its "
+        f"tick and past {moderate:g} (moderate) or {significant:g} (significant). Drift is a "
+        "reason to look at the source, not to retrain: training runs after every feature "
+        "run anyway."
     )
     with st.expander("The numbers as a table"):
         st.dataframe(
-            drift[["label", "psi", "status", "reference_mean", "current_mean"]].rename(
+            drift[["label", "psi", "noise", "status", "reference_mean", "current_mean"]].rename(
                 columns={
                     "label": "Input",
                     "psi": "PSI",
+                    "noise": "Sampling noise",
                     "status": "Status",
-                    "reference_mean": "Mean, trained on",
+                    "reference_mean": "Mean, reference",
                     "current_mean": "Mean, now",
                 }
             ),
@@ -620,7 +641,8 @@ def _monitoring_view(dash: Dashboard) -> None:
             width="stretch",
             column_config={
                 "PSI": st.column_config.NumberColumn(format="%.3f"),
-                "Mean, trained on": st.column_config.NumberColumn(format="%.3f"),
+                "Sampling noise": st.column_config.NumberColumn(format="%.3f"),
+                "Mean, reference": st.column_config.NumberColumn(format="%.3f"),
                 "Mean, now": st.column_config.NumberColumn(format="%.3f"),
             },
         )

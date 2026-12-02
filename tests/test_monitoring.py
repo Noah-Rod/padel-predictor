@@ -25,6 +25,7 @@ from padel_predictor.inference.monitoring import (
     STABLE,
     build_report,
     drift_status,
+    noise_level,
     population_stability_index,
 )
 from padel_predictor.inference.predict import Predictor
@@ -95,7 +96,8 @@ def test_two_samples_of_one_distribution_stay_stable():
 def test_a_discrete_feature_gets_one_bin_per_value():
     """The tier mix: the same shares are stable, a new mix is not."""
     reference = np.array([1.0] * 250 + [2.0] * 250 + [3.0] * 250 + [4.0] * 250)
-    assert population_stability_index(reference, reference[::5]) == pytest.approx(0.0)
+    # Smoothing leaves a trace when the sizes differ, far below any threshold.
+    assert population_stability_index(reference, reference[::5]) < 0.02
     mostly_gold = np.array([1.0] * 700 + [3.0] * 100 + [4.0] * 200)
     assert population_stability_index(reference, mostly_gold) > 0.25
 
@@ -106,6 +108,39 @@ def test_missing_values_are_left_out_and_an_empty_side_is_not_judged():
     assert population_stability_index(values, with_gaps) == pytest.approx(0.0)
     assert np.isnan(population_stability_index(values, [np.nan, np.nan]))
     assert np.isnan(population_stability_index([], values))
+
+
+def test_a_constant_reference_still_shows_a_new_value():
+    """Free plan: rank points are 0 in every training row, then real ones are served."""
+    reference = np.zeros(500)
+    assert population_stability_index(reference, np.zeros(100)) < 0.02
+    assert population_stability_index(reference, np.full(100, 250.0)) > 0.25
+    assert population_stability_index(reference, np.full(100, -250.0)) > 0.25
+
+
+def test_a_discrete_value_outside_the_reference_is_not_folded_into_a_neighbour():
+    reference = np.array([1.0, 2.0, 3.0, 4.0] * 100)
+    shifted = np.array([1.0, 2.0, 3.0, 4.0] * 60 + [0.0] * 160)
+    assert population_stability_index(reference, shifted) > 0.25
+
+
+def test_the_noise_level_falls_with_the_sample_size():
+    reference = np.random.default_rng(5).normal(size=2000)
+    small, month, large = (noise_level(reference, n) for n in (50, 100, 1000))
+    assert small > month > large
+    # The mean of the index is about 9 * (1/n + 1/m) for ten bins; the 95th
+    # percentile of a month's hundred matches sits above the 0.1 threshold.
+    assert 0.1 < month < 0.25
+    assert large < 0.05
+
+
+def test_a_psi_within_the_noise_is_stable():
+    rng = np.random.default_rng(6)
+    reference, small = rng.normal(size=2000), rng.normal(size=40)
+    psi = population_stability_index(reference, small)
+    noise = noise_level(reference, len(small))
+    assert psi > 0.1  # above the usual threshold through sampling alone
+    assert drift_status(psi, MonitoringConfig(), noise) == STABLE
 
 
 def test_a_value_never_seen_in_training_lands_in_an_outer_bin():
@@ -151,10 +186,13 @@ def features():
     )
 
 
-def scored_window(n: int, log_loss: float, start: str = "2026-11-05") -> pd.DataFrame:
+def scored_window(
+    n: int, log_loss: float, start: str = "2026-11-05", version: str = "v7"
+) -> pd.DataFrame:
     return pd.DataFrame(
         {
-            "match_id": [f"s{i}" for i in range(n)],
+            "match_id": [f"{version}-s{i}" for i in range(n)],
+            "model_version": [version] * n,
             "played_at": pd.date_range(start, periods=n, freq="4h", tz="UTC"),
             "correct": [i % 4 != 0 for i in range(n)],
             "log_loss": [log_loss] * n,
@@ -175,10 +213,12 @@ def test_reference_is_the_champions_last_year_and_now_is_the_window(config, feat
 
 
 def test_the_same_inputs_are_reported_stable(config, features):
+    """150 rows against 600: sampling noise alone, which the noise level absorbs."""
     report = build_report(predictor(config), features, pd.DataFrame(), config, now=NOW)
-    assert report.status in {STABLE, MODERATE}
-    assert report.drifted(SIGNIFICANT) == []
-    assert report.to_markdown().startswith("**Drift:")
+    assert report.status == STABLE
+    assert report.headline() == "Drift: none."
+    assert (report.drift["noise"] > 0).all()
+    assert report.to_markdown().startswith("**Drift: none.**")
 
 
 def test_a_shifted_input_is_flagged_with_the_predictions_it_moves(config, features):
@@ -193,12 +233,15 @@ def test_a_shifted_input_is_flagged_with_the_predictions_it_moves(config, featur
 
 
 def test_too_few_rows_give_no_verdict(config, features):
-    quiet = features.loc[features["played_at"] < pd.Timestamp("2026-11-10", tz="UTC")]
+    quiet = features.loc[features["played_at"] < pd.Timestamp("2026-11-10", tz="UTC")].copy()
+    quiet.loc[quiet["played_at"] >= pd.Timestamp("2026-11-04", tz="UTC"), "elo_diff"] += 400
     report = build_report(predictor(config), quiet, pd.DataFrame(), config, now=NOW)
     assert not report.judged
     assert report.status == NOT_JUDGED
     assert report.drifted(SIGNIFICANT) == []
     assert "not judged" in report.headline()
+    # The table keeps the numbers but claims no verdict for any row.
+    assert set(report.drift["status"]) == {NOT_JUDGED}
 
 
 def test_a_champion_without_a_training_end_is_compared_with_the_year_before(config, features):
@@ -209,6 +252,20 @@ def test_a_champion_without_a_training_end_is_compared_with_the_year_before(conf
     assert report.reference_end < window_start
     assert report.reference_start > window_start - pd.Timedelta(days=366)
     assert report.judged
+
+
+def test_an_older_champion_s_predictions_do_not_raise_an_alert(config, features):
+    """After a promotion the window still holds the previous champion's predictions."""
+    scored = pd.concat(
+        [scored_window(80, 0.62, version="v6"), scored_window(10, 0.45)], ignore_index=True
+    )
+    report = build_report(
+        predictor(config, metadata={"log_loss": 0.48}), features, scored, config, now=NOW
+    )
+    assert report.live["matches"] == 90
+    assert report.live_champion["matches"] == 10
+    assert not report.performance_alert
+    assert "Champion v7 made 10 of these predictions" in report.to_markdown()
 
 
 def test_live_record_counts_the_window_and_the_rated_matches(config, features):

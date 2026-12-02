@@ -130,6 +130,11 @@ monitoring:
   # Bins per feature, cut at the training rows' quantiles; a feature with at
   # most this many distinct values (the tier) gets one bin per value.
   bins: 10
+  # About a hundred matches a month: the PSI of a sample that small is around
+  # 0.1 without any drift. An input counts as drifted only above the PSI that
+  # 95 % of 200 random samples of the reference, of the same size, stay below.
+  null_samples: 200
+  null_quantile: 0.95
   # The stored predictions of the window, scored against the results, may be
   # this much worse in log loss than the champion was on its test set before
   # the report flags it (judged from `min_rows` scored matches on).

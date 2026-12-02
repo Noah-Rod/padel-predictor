@@ -15,10 +15,18 @@ and the registry, so the report needs no state of its own:
   ``max(p, 1 - p)``. The side a pair is put on is a hash, so ``p`` itself is
   symmetric around 0.5; how sure the model is, is what can drift.
 * **Live performance.** The stored predictions of the window scored against the
-  results (the track record), next to the log loss the champion had on its test
-  set and next to the provider's Elo on the matches it rates.
+  results (the track record), next to the provider's Elo on the matches it
+  rates; the champion's own predictions next to the log loss it had on its
+  test set.
 * **Freshness.** The last finished match and the newest ranking snapshot, so a
   source that stopped delivering shows up as a date that no longer moves.
+
+**Sampling noise.** A month holds about a hundred matches, and the PSI of a
+sample that small is well above 0 even without any drift: with ten bins it is
+about ``9 * (1/n + 1/m)`` for ``n`` rows against ``m``, 0.1 at a hundred rows.
+Each input is therefore also compared with what ``null_samples`` random samples
+of the reference of the same size reach, and only a PSI above both that noise
+level (``null_quantile``) and the usual thresholds counts as drift.
 
 The verdict is a signal for a person, not a retraining trigger: the training
 pipeline already retrains after every feature run and promotes a candidate only
@@ -60,11 +68,20 @@ SIGNIFICANT = "significant"
 NOT_JUDGED = "not judged"
 _SEVERITY = {NOT_JUDGED: -1, STABLE: 0, MODERATE: 1, SIGNIFICANT: 2}
 
-#: A bin's share is floored at this before the logarithm, so a bin that is
-#: empty on one side counts as very rare instead of making the index infinite.
-_MIN_SHARE = 1e-4
+#: Added to every bin's count before the shares are taken (Jeffreys'
+#: smoothing): an empty bin counts as rare instead of making the index infinite,
+#: and in a month's sample it does not dominate the index either, as a fixed
+#: floor on the share would.
+_PSEUDO_COUNT = 0.5
 
-DRIFT_COLUMNS: tuple[str, ...] = ("feature", "psi", "status", "reference_mean", "current_mean")
+DRIFT_COLUMNS: tuple[str, ...] = (
+    "feature",
+    "psi",
+    "noise",
+    "status",
+    "reference_mean",
+    "current_mean",
+)
 LIVE_KEYS: tuple[str, ...] = (
     "matches",
     "accuracy",
@@ -84,23 +101,33 @@ def _finite(values: Any) -> np.ndarray:
 
 
 def bin_edges(reference: np.ndarray, bins: int) -> np.ndarray:
-    """Inner bin edges taken from the reference distribution.
+    """Bin edges taken from the reference distribution.
 
     A feature with at most ``bins`` distinct values (the tier, a small
-    partnership count) gets one bin per value, cut halfway between them; any
-    other is cut at the reference's quantiles, so each bin holds about the same
-    share of the training rows.
+    partnership count) gets one bin per value, cut halfway between them, plus
+    an empty bin below and above the values seen: a value the reference never
+    had then shows up as drift instead of joining its nearest neighbour. Any
+    other feature is cut at the reference's quantiles, so each bin holds about
+    the same share of the reference rows.
     """
     values = np.unique(reference)
     if len(values) <= bins:
-        return (values[:-1] + values[1:]) / 2.0
+        half_gap = float(np.diff(values).min()) / 2.0 if len(values) > 1 else 0.5
+        middles = (values[:-1] + values[1:]) / 2.0
+        return np.concatenate([[values[0] - half_gap], middles, [values[-1] + half_gap]])
     return np.unique(np.quantile(reference, np.linspace(0.0, 1.0, bins + 1)[1:-1]))
 
 
 def bin_shares(values: np.ndarray, edges: np.ndarray) -> np.ndarray:
-    """The share of ``values`` in each bin; the outer bins are open-ended."""
+    """The smoothed share of ``values`` in each bin; the outer bins are open-ended."""
     index = np.searchsorted(edges, values, side="right")
-    return np.bincount(index, minlength=len(edges) + 1) / len(values)
+    counts = np.bincount(index, minlength=len(edges) + 1) + _PSEUDO_COUNT
+    return counts / counts.sum()
+
+
+def _psi(expected: np.ndarray, values: np.ndarray, edges: np.ndarray) -> float:
+    actual = bin_shares(values, edges)
+    return float(np.sum((actual - expected) * np.log(actual / expected)))
 
 
 def population_stability_index(reference: Any, current: Any, bins: int = 10) -> float:
@@ -113,20 +140,41 @@ def population_stability_index(reference: Any, current: Any, bins: int = 10) -> 
     if ref.size == 0 or cur.size == 0:
         return float("nan")
     edges = bin_edges(ref, bins)
-    expected = np.clip(bin_shares(ref, edges), _MIN_SHARE, None)
-    actual = np.clip(bin_shares(cur, edges), _MIN_SHARE, None)
-    return float(np.sum((actual - expected) * np.log(actual / expected)))
+    return _psi(bin_shares(ref, edges), cur, edges)
 
 
-def drift_status(psi: float, config: MonitoringConfig) -> str:
-    """The usual reading of a PSI, with the thresholds from ``monitoring``."""
+def noise_level(
+    reference: Any,
+    size: int,
+    bins: int = 10,
+    samples: int = 200,
+    quantile: float = 0.95,
+    seed: int = 0,
+) -> float:
+    """The PSI a random sample of ``size`` reference rows stays below, at ``quantile``.
+
+    What sampling alone produces: a sample drawn from the reference itself has
+    no drift, yet its PSI against the reference shrinks only with its size.
+    """
+    ref = _finite(reference)
+    if ref.size == 0 or size <= 0:
+        return float("nan")
+    edges = bin_edges(ref, bins)
+    expected = bin_shares(ref, edges)
+    rng = np.random.default_rng(seed)
+    draws = [_psi(expected, rng.choice(ref, size=size), edges) for _ in range(samples)]
+    return float(np.quantile(draws, quantile))
+
+
+def drift_status(psi: float, config: MonitoringConfig, noise: float = 0.0) -> str:
+    """The usual reading of a PSI, counted only above the sampling noise."""
     if not np.isfinite(psi):
         return NOT_JUDGED
+    if psi < config.psi_moderate or (np.isfinite(noise) and psi <= noise):
+        return STABLE
     if psi >= config.psi_significant:
         return SIGNIFICANT
-    if psi >= config.psi_moderate:
-        return MODERATE
-    return STABLE
+    return MODERATE
 
 
 # --------------------------------------------------------------------------- #
@@ -150,6 +198,7 @@ class MonitoringReport:
     window_days: int
     window_start: pd.Timestamp
     window_end: pd.Timestamp
+    reference_days: int
     reference_rows: int
     reference_start: pd.Timestamp | None
     reference_end: pd.Timestamp | None
@@ -159,14 +208,18 @@ class MonitoringReport:
     min_rows: int
     #: One row per model input and one for the prediction (:data:`PREDICTION`).
     drift: pd.DataFrame = field(default_factory=_empty_drift)
-    #: The stored predictions of the window, scored (:data:`LIVE_KEYS`).
+    #: The stored predictions of the window, scored (:data:`LIVE_KEYS`), every
+    #: model version that made them.
     live: dict[str, float] = field(default_factory=_empty_live)
+    #: The same, of the predictions the current champion made.
+    live_champion: dict[str, float] = field(default_factory=_empty_live)
     #: The champion's log loss on its own test set, when it was recorded.
     expected_log_loss: float | None = None
     max_log_loss_increase: float = 0.05
     last_finished_match: pd.Timestamp | None = None
     newest_ranking: pd.Timestamp | None = None
     thresholds: tuple[float, float] = (0.1, 0.25)
+    null_quantile: float = 0.95
 
     @property
     def judged(self) -> bool:
@@ -188,13 +241,29 @@ class MonitoringReport:
 
     @property
     def performance_alert(self) -> bool:
-        """Live log loss worse than on the test set by more than the allowed margin."""
-        live = self.live.get("log_loss", float("nan"))
+        """The champion's own live log loss worse than on its test set, beyond the margin.
+
+        Only its own predictions count: after a promotion the window still
+        holds the previous champion's, which say nothing about this model.
+        """
+        live = self.live_champion.get("log_loss", float("nan"))
         return (
             self.expected_log_loss is not None
-            and self.live.get("matches", 0) >= self.min_rows
+            and self.live_champion.get("matches", 0) >= self.min_rows
             and np.isfinite(live)
             and live - self.expected_log_loss > self.max_log_loss_increase
+        )
+
+    def reference_description(self) -> str:
+        """What the reference rows are, in words."""
+        if self.model_trained_to is not None:
+            return (
+                f"the champion's training matches of the {self.reference_days} days up to "
+                f"{self.model_trained_to.date()}"
+            )
+        return (
+            f"the finished matches of the {self.reference_days} days before the window "
+            f"(champion {self.model_version} records no training data)"
         )
 
     def headline(self, labels: dict[str, str] | None = None) -> str:
@@ -207,8 +276,8 @@ class MonitoringReport:
         if not self.judged:
             return (
                 f"Drift: not judged, {self.current_rows} matches in the last "
-                f"{self.window_days} days and {self.reference_rows} the champion was "
-                f"trained on (need {self.min_rows} each)."
+                f"{self.window_days} days and {self.reference_rows} in the reference "
+                f"(need {self.min_rows} each)."
             )
         significant = [labels.get(name, name) for name in self.drifted(SIGNIFICANT)]
         moderate = [labels.get(name, name) for name in self.drifted(MODERATE)]
@@ -230,31 +299,33 @@ class MonitoringReport:
         lines = [f"**{self.headline()}** Champion {self.model_version}{trained}.", ""]
         if self.reference_rows:
             lines.append(
-                f"Reference: the champion's last {self.reference_rows:,} training matches "
+                f"Reference: {self.reference_description()}, {self.reference_rows:,} "
                 f"({_day(self.reference_start)} to {_day(self.reference_end)}). "
                 f"Now: {self.current_rows:,} matches from {_day(self.window_start)}, "
                 f"{self.current_rows - self.scheduled_rows:,} played and "
                 f"{self.scheduled_rows:,} scheduled up to {_day(self.window_end)}."
             )
         else:
-            lines.append("No finished match is known to be in the champion's training data.")
+            lines.append(f"No finished match in the reference: {self.reference_description()}.")
         if not self.drift.empty:
             lines += [
                 "",
-                "| Input | PSI | Status | Mean, trained on | Mean, now |",
-                "| --- | ---: | --- | ---: | ---: |",
+                "| Input | PSI | Noise | Status | Mean, reference | Mean, now |",
+                "| --- | ---: | ---: | --- | ---: | ---: |",
             ]
             for row in self.drift.itertuples(index=False):
                 name = "favourite's predicted chance" if row.feature == PREDICTION else row.feature
                 lines.append(
-                    f"| {name} | {row.psi:.3f} | {row.status} "
+                    f"| {name} | {row.psi:.3f} | {row.noise:.3f} | {row.status} "
                     f"| {row.reference_mean:.3f} | {row.current_mean:.3f} |"
                 )
             moderate, significant = self.thresholds
             lines += [
                 "",
-                f"PSI below {moderate:g} is stable, from {moderate:g} moderate and from "
-                f"{significant:g} significant drift (`monitoring` in `config/settings.yaml`).",
+                f"An input drifts when its PSI is above the noise, which "
+                f"{self.null_quantile:.0%} of random samples of the reference of the same "
+                f"size stay below, and above {moderate:g} (moderate) or {significant:g} "
+                "(significant); `monitoring` in `config/settings.yaml`.",
             ]
         lines += ["", self._live_markdown()]
         lines += [
@@ -277,8 +348,6 @@ class MonitoringReport:
             f"on the last prediction before each, favourite won {live['accuracy']:.1%}, "
             f"log loss {live['log_loss']:.3f}"
         )
-        if self.expected_log_loss is not None:
-            text += f" ({self.expected_log_loss:.3f} on the champion's test set)"
         rated = int(live.get("rated", 0))
         if rated:
             text += (
@@ -286,6 +355,15 @@ class MonitoringReport:
                 f"and provider Elo {live['provider_log_loss_rated']:.3f}"
             )
         text += "."
+        own = int(self.live_champion.get("matches", 0))
+        if own:
+            text += (
+                f" Champion {self.model_version} made {own:,} of these predictions: "
+                f"log loss {self.live_champion['log_loss']:.3f}"
+            )
+            if self.expected_log_loss is not None:
+                text += f", {self.expected_log_loss:.3f} on its test set"
+            text += "."
         if self.performance_alert:
             text += (
                 f"\n\n**Performance: worse than on the test set** by more than "
@@ -295,9 +373,10 @@ class MonitoringReport:
 
     def metrics(self) -> dict[str, float]:
         """Flat numbers for the tracker: one run per day draws the drift over time."""
-        out: dict[str, float] = {
-            f"psi_{row.feature}": float(row.psi) for row in self.drift.itertuples(index=False)
-        }
+        out: dict[str, float] = {}
+        for row in self.drift.itertuples(index=False):
+            out[f"psi_{row.feature}"] = float(row.psi)
+            out[f"psi_noise_{row.feature}"] = float(row.noise)
         out.update(
             {
                 "reference_rows": float(self.reference_rows),
@@ -309,6 +388,9 @@ class MonitoringReport:
             }
         )
         out.update({f"live_{key}": float(value) for key, value in self.live.items()})
+        out.update(
+            {f"live_champion_{key}": float(value) for key, value in self.live_champion.items()}
+        )
         if self.expected_log_loss is not None:
             out["expected_log_loss"] = float(self.expected_log_loss)
         return out
@@ -332,12 +414,23 @@ def favourite_chance(probability_team_a: pd.Series) -> pd.Series:
     return p.where(p >= 0.5, 1.0 - p)
 
 
-def live_performance(scored: pd.DataFrame, start: pd.Timestamp, end: pd.Timestamp) -> dict:
-    """The track record of the matches played between ``start`` and ``end``."""
+def live_performance(
+    scored: pd.DataFrame,
+    start: pd.Timestamp,
+    end: pd.Timestamp,
+    model_version: str | None = None,
+) -> dict[str, float]:
+    """The track record of the matches played between ``start`` and ``end``.
+
+    With ``model_version``, only the predictions that version made.
+    """
     if scored.empty:
         return _empty_live()
     played_at = pd.to_datetime(scored["played_at"], utc=True)
-    window = scored.loc[(played_at >= start) & (played_at <= end)]
+    keep = (played_at >= start) & (played_at <= end)
+    if model_version is not None:
+        keep &= scored["model_version"].astype("string") == str(model_version)
+    window = scored.loc[keep]
     if window.empty:
         return _empty_live()
     rated = window.loc[window["provider_elo_prob"].notna()]
@@ -387,12 +480,15 @@ def build_report(
         "window_days": monitoring.window_days,
         "window_start": window_start,
         "window_end": window_end,
+        "reference_days": monitoring.reference_days,
         "min_rows": monitoring.min_rows,
         "expected_log_loss": _recorded_log_loss(predictor.handle.metadata),
         "max_log_loss_increase": monitoring.max_log_loss_increase,
         "newest_ranking": _newest_ranking(predictor.rankings),
         "thresholds": (monitoring.psi_moderate, monitoring.psi_significant),
+        "null_quantile": monitoring.null_quantile,
         "live": live_performance(scored, window_start, now),
+        "live_champion": live_performance(scored, window_start, now, predictor.model_version),
     }
     if features.empty:
         return MonitoringReport(
@@ -418,7 +514,8 @@ def build_report(
 
     reference = features.loc[in_reference]
     current = features.loc[played | scheduled]
-    drift = _drift_table(predictor, reference, current, monitoring)
+    judged = len(reference) >= monitoring.min_rows and len(current) >= monitoring.min_rows
+    drift = _drift_table(predictor, reference, current, monitoring, judged)
 
     report = MonitoringReport(
         reference_rows=len(reference),
@@ -439,7 +536,9 @@ def _drift_table(
     reference: pd.DataFrame,
     current: pd.DataFrame,
     monitoring: MonitoringConfig,
+    judged: bool,
 ) -> pd.DataFrame:
+    """One row per input and for the prediction; every status is "not judged" if not ``judged``."""
     if reference.empty or current.empty:
         return _empty_drift()
     columns = {name: (reference[name], current[name]) for name in FEATURE_COLUMNS}
@@ -448,13 +547,22 @@ def _drift_table(
         favourite_chance(predictor.probabilities(current)),
     )
     rows = []
-    for name, (ref, cur) in columns.items():
+    for seed, (name, (ref, cur)) in enumerate(columns.items()):
         psi = population_stability_index(ref, cur, monitoring.bins)
+        noise = noise_level(
+            ref,
+            len(_finite(cur)),
+            monitoring.bins,
+            monitoring.null_samples,
+            monitoring.null_quantile,
+            seed=seed,
+        )
         rows.append(
             {
                 "feature": name,
                 "psi": psi,
-                "status": drift_status(psi, monitoring),
+                "noise": noise,
+                "status": drift_status(psi, monitoring, noise) if judged else NOT_JUDGED,
                 "reference_mean": float(pd.to_numeric(ref, errors="coerce").mean()),
                 "current_mean": float(pd.to_numeric(cur, errors="coerce").mean()),
             }

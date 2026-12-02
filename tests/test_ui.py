@@ -107,7 +107,7 @@ def test_monitoring_view_shows_the_drift_of_every_input(live_store):
     banners = [*app.success, *app.warning, *app.error, *app.info]
     assert any(b.value.startswith("Drift:") for b in banners)
     assert not any("elo_diff" in b.value for b in banners)
-    assert [m.label for m in app.metric][4] == "Champion trained on"
+    assert [m.label for m in app.metric][4] == "Reference"
 
 
 def test_page_says_which_build_and_model_are_deployed(live_store, monkeypatch):

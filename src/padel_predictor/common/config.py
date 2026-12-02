@@ -213,6 +213,11 @@ class MonitoringConfig(BaseModel):
     # Bins per feature, cut at the reference's quantiles. A feature with at most
     # this many distinct values gets one bin per value.
     bins: int = 10
+    # A month's sample has a PSI well above 0 without any drift. Drift counts only
+    # above the PSI that `null_quantile` of `null_samples` random samples of the
+    # reference, of the same size, stay below.
+    null_samples: int = 200
+    null_quantile: float = 0.95
     # The live log loss may exceed the champion's test log loss by this much
     # (over at least `min_rows` scored matches) before the report flags it.
     max_log_loss_increase: float = 0.05
