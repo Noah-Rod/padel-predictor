@@ -167,10 +167,12 @@ class SampleMatchSource:
             strength_b = _player_strength(b1) + _player_strength(b2)
             p_a_wins = 1.0 / (1.0 + math.exp(-1.6 * (strength_a - strength_b)))
 
-            # A match in the future has no result yet -- that is what inference predicts.
-            winner: str | None = None
-            if played_at <= now:
-                winner = "A" if rng.random() < p_a_wins else "B"
+            # Drawn for every match, played or not: skipping it for a fixture would
+            # shift the day's later draws, and a fixture would change players
+            # once it is played. A match in the future has no result yet --
+            # that is what inference predicts.
+            draw = rng.random()
+            winner = ("A" if draw < p_a_wins else "B") if played_at <= now else None
 
             out.append(
                 {

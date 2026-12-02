@@ -443,3 +443,19 @@ def test_http_source_rejects_an_unknown_plan(monkeypatch):
     monkeypatch.setenv("PADEL_API_PLAN", "gold")
     with pytest.raises(ValueError, match="PADEL_API_PLAN"):
         HttpMatchSource(Settings(), IngestionConfig())
+
+
+def test_a_sample_fixture_keeps_its_players_once_it_is_played():
+    """Else the track record would score a prediction against another matchup."""
+    import datetime as dt
+
+    from padel_predictor.features.sources import SampleMatchSource
+
+    source = SampleMatchSource()
+    day = dt.date(2026, 3, 7)
+    before = source._matches_for_day(day, dt.datetime(2026, 3, 6, tzinfo=dt.UTC))
+    after = source._matches_for_day(day, dt.datetime(2026, 3, 8, tzinfo=dt.UTC))
+    players = ["team_a_player_1", "team_a_player_2", "team_b_player_1", "team_b_player_2"]
+    assert [[m[c] for c in players] for m in before] == [[m[c] for c in players] for m in after]
+    assert all(m["winner"] is None for m in before)
+    assert all(m["winner"] in {"A", "B"} for m in after)
