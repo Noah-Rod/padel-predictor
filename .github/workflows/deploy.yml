@@ -73,10 +73,11 @@ jobs:
         if: steps.names.outputs.registry != ''
         uses: google-github-actions/auth@v2
         with:
-          # Keyless (deploy/gcp-setup.sh sets it up); a GCP_SA_KEY secret works too.
+          # Keyless (deploy/gcp-setup.sh sets it up). Only without it does a
+          # GCP_SA_KEY secret log in instead: the action refuses both at once.
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
-          credentials_json: ${{ secrets.GCP_SA_KEY }}
+          credentials_json: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER == '' && secrets.GCP_SA_KEY || '' }}
           token_format: access_token
 
       - name: Log in to Artifact Registry
@@ -132,7 +133,7 @@ jobs:
         with:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
-          credentials_json: ${{ secrets.GCP_SA_KEY }}
+          credentials_json: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER == '' && secrets.GCP_SA_KEY || '' }}
 
       - name: Set up gcloud
         uses: google-github-actions/setup-gcloud@v2
@@ -181,6 +182,10 @@ jobs:
             --timeout 3600 --session-affinity \
             --labels "commit=${GITHUB_SHA:0:12}" \
             --allow-unauthenticated --quiet
+          # A rollback in the console pins traffic to an old revision, and a
+          # deploy alone would not move it back.
+          gcloud run services update-traffic "$UI_SERVICE" --to-latest \
+            --project "$GCP_PROJECT_ID" --region "$GCP_REGION" --quiet
           url=$(gcloud run services describe "$UI_SERVICE" \
             --project "$GCP_PROJECT_ID" --region "$GCP_REGION" --format 'value(status.url)')
           echo "url=${url}" >> "$GITHUB_OUTPUT"
@@ -198,6 +203,8 @@ jobs:
             --min-instances 0 --max-instances 2 \
             --labels "commit=${GITHUB_SHA:0:12}" \
             --allow-unauthenticated --quiet
+          gcloud run services update-traffic "$API_SERVICE" --to-latest \
+            --project "$GCP_PROJECT_ID" --region "$GCP_REGION" --quiet
           url=$(gcloud run services describe "$API_SERVICE" \
             --project "$GCP_PROJECT_ID" --region "$GCP_REGION" --format 'value(status.url)')
           echo "url=${url}" >> "$GITHUB_OUTPUT"

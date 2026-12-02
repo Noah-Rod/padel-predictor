@@ -40,6 +40,16 @@ runtime="padel-runtime@${PROJECT_ID}.iam.gserviceaccount.com"
 
 step() { printf '\n== %s\n' "$*"; }
 exists() { "$@" >/dev/null 2>&1; }
+# A service account just created takes a while to be visible to IAM: retry.
+retry() {
+  local attempt
+  for attempt in 1 2 3 4 5 6; do
+    if "$@"; then return 0; fi
+    echo "  not yet (attempt ${attempt}), retrying in $((attempt * 10)) s" >&2
+    sleep $((attempt * 10))
+  done
+  "$@"
+}
 
 step "Project ${PROJECT_ID}, region ${REGION}"
 gcloud config set project "$PROJECT_ID" >/dev/null
@@ -61,10 +71,10 @@ for account in padel-deployer padel-runtime; do
 done
 # The deployer pushes images and deploys services that run as padel-runtime.
 for role in roles/run.admin roles/artifactregistry.writer; do
-  gcloud projects add-iam-policy-binding "$PROJECT_ID" --member "serviceAccount:${deployer}" \
+  retry gcloud projects add-iam-policy-binding "$PROJECT_ID" --member "serviceAccount:${deployer}" \
     --role "$role" --condition None --quiet >/dev/null
 done
-gcloud iam service-accounts add-iam-policy-binding "$runtime" \
+retry gcloud iam service-accounts add-iam-policy-binding "$runtime" \
   --member "serviceAccount:${deployer}" --role roles/iam.serviceAccountUser --quiet >/dev/null
 
 step "Secrets"
@@ -81,7 +91,7 @@ secret() {
     echo "         Rerun with it set in the environment or in .env." >&2
   fi
   # The services read the key; nothing else gets access.
-  gcloud secrets add-iam-policy-binding "$name" --member "serviceAccount:${runtime}" \
+  retry gcloud secrets add-iam-policy-binding "$name" --member "serviceAccount:${runtime}" \
     --role roles/secretmanager.secretAccessor --quiet >/dev/null
 }
 secret hopsworks-api-key "${HOPSWORKS_API_KEY:-}"
@@ -104,7 +114,7 @@ if ! exists gcloud iam workload-identity-pools providers describe "$PROVIDER" \
 fi
 number="$(gcloud projects describe "$PROJECT_ID" --format 'value(projectNumber)')"
 pool="projects/${number}/locations/global/workloadIdentityPools/${POOL}"
-gcloud iam service-accounts add-iam-policy-binding "$deployer" \
+retry gcloud iam service-accounts add-iam-policy-binding "$deployer" \
   --role roles/iam.workloadIdentityUser \
   --member "principalSet://iam.googleapis.com/${pool}/attribute.repository/${GITHUB_REPOSITORY}" \
   --quiet >/dev/null

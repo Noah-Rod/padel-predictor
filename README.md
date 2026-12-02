@@ -370,8 +370,9 @@ variables the pipelines use.
 | Instances | 0 to 2 (`CLOUD_RUN_MIN_INSTANCES`) | 0 to 2 | nothing is billed while nobody looks; the first visitor waits for a cold start of about a minute, so set 1 while recording the demo |
 | Request timeout | 60 min, session affinity | default | Streamlit keeps one websocket per visitor |
 
-A redeploy is the rollback: re-run the Deploy run of an earlier commit, or
-pick an earlier revision in the Cloud Run console. A newly promoted champion
+A redeploy is the rollback: re-run the Deploy run of an earlier commit. A
+revision picked in the Cloud Run console works too, until the next deploy,
+which sends the traffic back to the newest revision. A newly promoted champion
 needs no redeploy: the front end reads the registry again after an hour, the
 API on a new instance or on `POST /reload` (at most once a minute).
 
