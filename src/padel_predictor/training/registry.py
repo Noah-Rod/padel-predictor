@@ -25,6 +25,7 @@ uses ``train_end`` to score the champion only on matches it has never seen.
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import uuid
 from contextlib import contextmanager
@@ -176,6 +177,18 @@ def should_promote(
 # --------------------------------------------------------------------------- #
 # Weights & Biases
 # --------------------------------------------------------------------------- #
+def _export_wandb_key(settings: Settings) -> None:
+    """Hand a key read from ``.env`` to W&B, which only looks in the environment.
+
+    The settings read ``.env``, but ``wandb`` reads ``WANDB_API_KEY`` from the
+    process environment, so a key kept only in ``.env`` never reached it. A key
+    already in the environment (GitHub Actions, Cloud Run) is left as it is.
+    """
+    key = settings.wandb_api_key.get_secret_value()
+    if key and not os.environ.get("WANDB_API_KEY"):
+        os.environ["WANDB_API_KEY"] = key
+
+
 def _wandb_path(settings: Settings, api: Any, alias: str) -> str:
     entity = settings.wandb_entity or api.default_entity
     return f"{entity}/{settings.wandb_project}/{settings.registered_model_name}:{alias}"
@@ -185,6 +198,7 @@ class _WandbRun:
     def __init__(self, settings: Settings, name: str, job_type: str) -> None:
         import wandb
 
+        _export_wandb_key(settings)
         self.settings = settings
         self.run = wandb.init(
             project=settings.wandb_project,
@@ -244,6 +258,7 @@ class _WandbRun:
 def _wandb_load(settings: Settings) -> ModelHandle | None:
     import wandb
 
+    _export_wandb_key(settings)
     api = wandb.Api()
     path = _wandb_path(settings, api, settings.model_alias)
     try:

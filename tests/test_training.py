@@ -728,3 +728,43 @@ def test_training_stops_instead_of_replacing_an_unreadable_champion(monkeypatch)
     with pytest.raises(registry.RegistryUnavailableError):
         pipeline.run()
     assert registered == []
+
+
+def test_a_wandb_key_kept_only_in_dotenv_reaches_wandb(tmp_path, monkeypatch):
+    """The settings read .env, wandb reads the environment: hand the key over."""
+    import os
+
+    import wandb
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_text("WANDB_API_KEY=from-dotenv\n")
+    monkeypatch.delenv("WANDB_API_KEY", raising=False)
+    monkeypatch.setenv("PADEL_TRACKING", "wandb")
+    seen = {}
+
+    class RecordingApi(_FailingApi):
+        def __init__(self):
+            seen["key"] = os.environ.get("WANDB_API_KEY")
+
+    monkeypatch.setattr(wandb, "Api", RecordingApi)
+    monkeypatch.setattr(RecordingApi, "error", ValueError("artifact 'x' not found in 'y/z'"))
+    from padel_predictor.common.config import Settings
+
+    try:
+        assert registry.load_champion(Settings()) is None
+    finally:
+        # Set by the code under test, not through monkeypatch: undo it here.
+        os.environ.pop("WANDB_API_KEY", None)
+    assert seen["key"] == "from-dotenv"
+
+
+def test_a_wandb_key_in_the_environment_wins_over_dotenv(tmp_path, monkeypatch):
+    import os
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_text("WANDB_API_KEY=from-dotenv\n")
+    monkeypatch.setenv("WANDB_API_KEY", "from-environment")
+    from padel_predictor.common.config import Settings
+
+    registry._export_wandb_key(Settings())
+    assert os.environ["WANDB_API_KEY"] == "from-environment"
