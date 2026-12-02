@@ -279,7 +279,8 @@ Two separate sources, so no secret is ever committed:
 
 In GitHub Actions the same names come from repository **variables** (non-secret,
 e.g. `PADEL_FEATURE_STORE_URI`) and **secrets** (`PADEL_API_KEY`,
-`HOPSWORKS_API_KEY`, `WANDB_API_KEY`). On Cloud Run the two API keys come from
+`HOPSWORKS_API_KEY`, `WANDB_API_KEY`, and `GCP_SA_KEY` only for a `gs://`
+store). On Cloud Run the two API keys come from
 Secret Manager (`hopsworks-api-key`, `wandb-api-key`), and the deploy workflow
 logs in to Google Cloud without a key.
 
