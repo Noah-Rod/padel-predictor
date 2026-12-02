@@ -476,3 +476,13 @@ def test_tournaments_are_listed_with_a_day_of_margin(monkeypatch):
     listing = next(r for r in api.requests if r.url.path == "/api/tournaments")
     assert listing.url.params["after_date"] == "2026-02-28"
     assert listing.url.params["before_date"] == "2026-04-01"
+
+
+def test_a_sample_day_never_has_an_earlier_round_later_in_the_day():
+    """A day is replayed in draw order; the sample's clock must agree with it."""
+    from padel_predictor.common.schemas import ROUND_ORDER
+
+    matches = SampleMatchSource().fetch(dt.date(2026, 3, 1), dt.date(2026, 3, 31))
+    for _, day in matches.groupby(matches["played_at"].dt.date):
+        ranks = day.sort_values("played_at")["round"].map(ROUND_ORDER)
+        assert ranks.is_monotonic_increasing, day[["played_at", "round"]]

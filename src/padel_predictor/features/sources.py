@@ -65,7 +65,9 @@ class MatchSource(Protocol):
 #: should be mistaken for a real player's results.
 SAMPLE_PLAYER_COUNT = 40
 SAMPLE_TIERS = ("major", "p1", "p2", "challenger")
-SAMPLE_ROUNDS = ("R32", "R16", "QF", "SF", "F")
+#: The round of each of a day's slots. As in a real draw, a later slot never has
+#: an earlier round: a day is replayed in draw order before clock order.
+SAMPLE_ROUNDS = ("R32", "R32", "R16", "QF", "SF", "F")
 #: Tournaments run Wednesday to Sunday.
 SAMPLE_MATCH_WEEKDAYS = frozenset({2, 3, 4, 5, 6})
 SAMPLE_MATCHES_PER_DAY = 6
@@ -182,7 +184,7 @@ class SampleMatchSource:
                     "played_at": played_at,
                     "tournament": tournament,
                     "tier": tier,
-                    "round": SAMPLE_ROUNDS[slot % len(SAMPLE_ROUNDS)],
+                    "round": SAMPLE_ROUNDS[min(slot, len(SAMPLE_ROUNDS) - 1)],
                     "team_a_player_1": _player_name(a1),
                     "team_a_player_2": _player_name(a2),
                     "team_b_player_1": _player_name(b1),
