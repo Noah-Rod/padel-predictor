@@ -119,6 +119,41 @@ def _pair(first: str, second: str) -> str:
     return f"{first} / {second}"
 
 
+#: The builder's widgets and where their values are kept between views.
+#: Streamlit does not keep the state of a widget that a run does not draw: it
+#: drops it, or brings back a value the code once set. A visit to another view
+#: would otherwise reset the matchup.
+BUILDER_KEYS = {"team_a": "kept_team_a", "team_b": "kept_team_b", "tier": "kept_tier"}
+BUILDER_VIEW = "Matchup builder"
+
+
+def _set_builder(**values: object) -> None:
+    """Set builder widgets and the copies that outlive them."""
+    for key, value in values.items():
+        st.session_state[key] = value
+        st.session_state[BUILDER_KEYS[key]] = value
+
+
+def _restore_builder() -> None:
+    """Coming back from another view: the values the widgets had when last drawn.
+
+    While the builder stays open, its widgets hold the visitor's latest
+    choice and are left alone.
+    """
+    if st.session_state.get("last_view") == BUILDER_VIEW:
+        return
+    for key, kept in BUILDER_KEYS.items():
+        if kept in st.session_state:
+            st.session_state[key] = st.session_state[kept]
+
+
+def _keep_builder() -> None:
+    """Copy what the builder's widgets hold now, on every run that draws them."""
+    for key, kept in BUILDER_KEYS.items():
+        if key in st.session_state:
+            st.session_state[kept] = st.session_state[key]
+
+
 def _set_matchup(match: pd.Series) -> None:
     """Put a scheduled match into the builder.
 
@@ -127,9 +162,11 @@ def _set_matchup(match: pd.Series) -> None:
     swapping a player answers "what if they played this match instead".
     """
     tiers = _tiers()
-    st.session_state["team_a"] = [match["team_a_player_1"], match["team_a_player_2"]]
-    st.session_state["team_b"] = [match["team_b_player_1"], match["team_b_player_2"]]
-    st.session_state["tier"] = match["tier"] if match["tier"] in tiers else tiers[0]
+    _set_builder(
+        team_a=[match["team_a_player_1"], match["team_a_player_2"]],
+        team_b=[match["team_b_player_1"], match["team_b_player_2"]],
+        tier=match["tier"] if match["tier"] in tiers else tiers[0],
+    )
     st.session_state["played_at"] = match["played_at"]
     st.session_state["slot"] = f"{match['tournament']} · {match['round']}"
 
@@ -146,7 +183,7 @@ def _clear_slot() -> None:
 
 def _init_builder(dash: Dashboard) -> None:
     """First visit: start from the next upcoming match, else the four top-rated players."""
-    if "team_a" in st.session_state:
+    if BUILDER_KEYS["team_a"] in st.session_state:
         return
     tiers = _tiers()
     if not dash.upcoming.empty:
@@ -154,9 +191,7 @@ def _init_builder(dash: Dashboard) -> None:
         return
     _clear_slot()
     top = player_table(dash.history, dash.state).nlargest(4, "elo")["player"].tolist()
-    st.session_state["team_a"] = top[:2]
-    st.session_state["team_b"] = top[2:4]
-    st.session_state["tier"] = "p1" if "p1" in tiers else tiers[0]
+    _set_builder(team_a=top[:2], team_b=top[2:4], tier="p1" if "p1" in tiers else tiers[0])
 
 
 # --------------------------------------------------------------------------- #
@@ -321,10 +356,12 @@ def _builder_view(dash: Dashboard) -> None:
             args=(dash,),
         )
 
+    _restore_builder()
     left, right, side = st.columns([2, 2, 1])
     team_a = left.multiselect("Team A", names, max_selections=2, key="team_a")
     team_b = right.multiselect("Team B", names, max_selections=2, key="team_b")
     tier = side.selectbox("Event tier", _tiers(), format_func=_tier_label, key="tier")
+    _keep_builder()
 
     if len(team_a) != 2 or len(team_b) != 2:
         st.info("Choose two players for each team.")
@@ -701,6 +738,13 @@ def main() -> None:
 
     st.session_state.setdefault("view", VIEWS[0])
     view = st.segmented_control("View", VIEWS, key="view", label_visibility="collapsed")
+    try:
+        _render(view, dash)
+    finally:
+        st.session_state["last_view"] = view
+
+
+def _render(view: str | None, dash: Dashboard) -> None:
     if view == "Matchup builder":
         _builder_view(dash)
     elif view == "Track record":

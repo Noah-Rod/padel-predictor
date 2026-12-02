@@ -145,3 +145,22 @@ def test_an_unreachable_registry_is_not_mistaken_for_an_empty_one(monkeypatch):
     assert not app.exception
     assert "registry cannot be read right now" in app.error[0].value
     assert not app.info  # no "run the pipelines first"
+
+
+def test_builder_keeps_the_matchup_while_another_view_is_open(live_store):
+    """Streamlit forgets the widgets of a view that is not drawn; the builder must not."""
+    app = run_app()
+    app.segmented_control(key="view").set_value("Matchup builder").run()
+    names = app.multiselect(key="team_a").options
+    chosen_a, chosen_b = [names[0], names[1]], [names[2], names[3]]
+    app.multiselect(key="team_a").set_value(chosen_a)
+    app.multiselect(key="team_b").set_value(chosen_b)
+    app.selectbox(key="tier").set_value("major")
+    app.run()
+
+    app.segmented_control(key="view").set_value("Track record").run()
+    app.segmented_control(key="view").set_value("Matchup builder").run()
+    assert not app.exception
+    assert app.multiselect(key="team_a").value == chosen_a
+    assert app.multiselect(key="team_b").value == chosen_b
+    assert app.selectbox(key="tier").value == "major"
