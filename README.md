@@ -217,14 +217,18 @@ champion still served data like the data it learned from?
 
 | Check | How | Where it shows |
 | --- | --- | --- |
-| Input drift | Population stability index of each of the six inputs: the matches of the last 28 days plus the scheduled ones being served, against the champion's last year of training matches. Below 0.1 stable, from 0.25 significant. | Step summary of the inference run (a significant drift is a warning on the run), W&B `monitoring` runs (`psi_<input>`), the Monitoring view |
+| Input drift | Population stability index of each of the six inputs: the matches of the last 28 days plus the scheduled ones being served, against the champion's last year of training matches. Drift counts only above the sampling noise (below) and from 0.1 (moderate) or 0.25 (significant). | Step summary of the inference run (a significant drift is a warning on the run), W&B `monitoring` runs (`psi_<input>`), the Monitoring view |
 | Prediction drift | The same index on the favourite's predicted chance, `max(p, 1 − p)`: the side a pair is put on is a hash, so how sure the model is is what can drift. | same |
-| Live performance | The stored predictions of the window scored against the results, next to the champion's log loss on its own test set and the provider's Elo on the matches it rates. Flagged when it is 0.05 worse over at least 50 matches. | same, plus the Track record view |
+| Live performance | The stored predictions of the window scored against the results, next to the provider's Elo on the matches it rates; the champion's own predictions next to its log loss on its test set, flagged when 0.05 worse over at least 50 matches. | same, plus the Track record view |
 | Freshness | Date of the last finished match and of the newest ranking snapshot. | same |
 
 The reference stops a year back on purpose: the in-house Elo spreads out and
 partnership counts grow as history accumulates, so against the first seasons
-both would look drifted forever. A drift is a reason for a person to look at the
+both would look drifted forever. **Sampling noise** is the other trap: a month
+holds about a hundred matches, and the index of a sample that small is about
+0.1 with no drift at all. Each input is therefore also compared with what 95 %
+of 200 random samples of the reference, of the same size, reach; the Monitoring
+view draws that level as a tick on each bar, and only a bar past its tick counts. A drift is a reason for a person to look at the
 source, not a retraining trigger: training already runs after every feature run
 and promotes only a candidate that beats the champion on unseen matches. What
 drift adds is the case where the inputs themselves changed, say a source that
