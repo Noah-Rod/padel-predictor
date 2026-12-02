@@ -101,6 +101,30 @@ def test_a_matchup_entered_either_way_round_gives_one_answer(config, history, fi
     )
 
 
+def test_the_builder_reproduces_a_scheduled_match_after_a_same_day_round(predictor, config):
+    """The ad-hoc row must see the morning's finished round, as the fixture does."""
+    from padel_predictor.common.schemas import normalise_raw_matches, orient_teams
+    from tests.conftest import make_match
+
+    rows = [
+        make_match("old", "2026-03-01T10:00:00Z", ("P1", "P2"), ("P5", "P6"), "B"),
+        make_match("r16", "2026-03-07T10:00:00Z", ("P1", "P2"), ("P3", "P4"), "A"),
+        make_match("qf", "2026-03-07T18:00:00Z", ("P1", "P2"), ("P5", "P6"), None),
+    ]
+    frame = pd.DataFrame(rows)
+    frame["round"] = ["F", "R16", "QF"]
+    history = orient_teams(normalise_raw_matches(frame))
+    scheduled = build_feature_frame(history, config.features).set_index("match_id").loc["qf"]
+
+    team_a = (scheduled["team_a_player_1"], scheduled["team_a_player_2"])
+    team_b = (scheduled["team_b_player_1"], scheduled["team_b_player_2"])
+    row = predictor.predict_matchup_row(
+        history, team_a, team_b, played_at=pd.Timestamp("2026-03-07T18:00:00Z")
+    )
+    assert row["elo_diff"] == pytest.approx(scheduled["elo_diff"])
+    assert row["form_diff"] == pytest.approx(scheduled["form_diff"])
+
+
 def test_matchup_reports_the_model_version(predictor, history):
     prediction = predictor.predict_matchup(history, ("P1", "P2"), ("P3", "P4"))
     assert prediction.model_version == "7"

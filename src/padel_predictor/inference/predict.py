@@ -40,6 +40,9 @@ from padel_predictor.training.registry import ModelHandle
 logger = get_logger(__name__)
 
 AD_HOC_MATCH_ID = "ad-hoc"
+#: The ad-hoc match is replayed after every finished match of its day, as a
+#: match not played yet comes after them; a day is ordered by round first.
+AD_HOC_ROUND = "F"
 
 
 class ModelNotAvailableError(RuntimeError):
@@ -205,7 +208,7 @@ class Predictor:
                     "played_at": played_at,
                     "tournament": tournament,
                     "tier": tier,
-                    "round": "unknown",
+                    "round": AD_HOC_ROUND,
                     "team_a_player_1": team_a[0],
                     "team_a_player_2": team_a[1],
                     "team_b_player_1": team_b[0],
