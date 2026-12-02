@@ -158,13 +158,22 @@ def score_predictions(predictions: pd.DataFrame, features: pd.DataFrame) -> pd.D
     drawn a week ahead has several. The one that counts is the last made before
     the match: before its start time, or, for a match without an announced time
     (stored at midnight of its day), before the end of that day. The outcome
-    and the provider's Elo probability come from the feature rows, which carry
-    the same team orientation as the predictions.
+    and the provider's Elo probability come from the feature rows.
+
+    A pair's side is a hash of the player names, so a name the provider
+    corrects after the prediction can put the pairs on the other sides: the
+    stored probability is then turned round to the result's team A. A
+    prediction made for another pair (a replacement, or a name changed beyond
+    recognition) is not scored at all. Predictions stored without their
+    players are taken as they are.
     """
     if predictions.empty or features.empty:
         return pd.DataFrame(columns=list(SCORED_COLUMNS))
 
-    stored = predictions[["match_id", "probability_team_a", "predicted_at", "model_version"]].copy()
+    with_players = all(column in predictions.columns for column in PLAYER_COLUMNS)
+    kept = ["match_id", "probability_team_a", "predicted_at", "model_version"]
+    stored = predictions[kept + (list(PLAYER_COLUMNS) if with_players else [])].copy()
+    stored = stored.rename(columns={column: f"predicted_{column}" for column in PLAYER_COLUMNS})
     stored["match_id"] = stored["match_id"].astype("string")
     stored["predicted_at"] = pd.to_datetime(stored["predicted_at"], utc=True)
     stored["model_version"] = stored["model_version"].astype("string")
@@ -176,6 +185,8 @@ def score_predictions(predictions: pd.DataFrame, features: pd.DataFrame) -> pd.D
     results["match_id"] = results["match_id"].astype("string")
 
     scored = stored.merge(results, on="match_id", how="inner")
+    if with_players and not scored.empty:
+        scored = _same_matchup(scored)
     no_time = scored["played_at"] == scored["played_at"].dt.normalize()
     deadline = scored["played_at"] + pd.to_timedelta(no_time.astype(int), unit="D")
     scored = (
@@ -191,6 +202,26 @@ def score_predictions(predictions: pd.DataFrame, features: pd.DataFrame) -> pd.D
     scored["log_loss"] = _log_loss(won, scored["probability_team_a"])
     scored["provider_log_loss"] = _log_loss(won, scored["provider_elo_prob"])
     return scored[list(SCORED_COLUMNS)]
+
+
+def _pair(frame: pd.DataFrame, first: str, second: str) -> pd.Series:
+    """An order-free key of a pair: its two names, sorted."""
+    names = frame[[first, second]].astype("string").fillna("")
+    return names.apply(lambda row: "|".join(sorted(row)), axis=1)
+
+
+def _same_matchup(scored: pd.DataFrame) -> pd.DataFrame:
+    """Keep the predictions made for the pairs that played, oriented as the result."""
+    then_a = _pair(scored, "predicted_team_a_player_1", "predicted_team_a_player_2")
+    then_b = _pair(scored, "predicted_team_b_player_1", "predicted_team_b_player_2")
+    now_a = _pair(scored, "team_a_player_1", "team_a_player_2")
+    now_b = _pair(scored, "team_b_player_1", "team_b_player_2")
+    same = (then_a == now_a) & (then_b == now_b)
+    turned = (then_a == now_b) & (then_b == now_a)
+    out = scored.loc[same | turned].copy()
+    flip = turned.loc[out.index]
+    out.loc[flip, "probability_team_a"] = 1.0 - out.loc[flip, "probability_team_a"]
+    return out
 
 
 def weekly_performance(scored: pd.DataFrame) -> pd.DataFrame:
