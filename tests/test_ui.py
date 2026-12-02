@@ -115,3 +115,19 @@ def test_page_says_which_build_and_model_are_deployed(live_store, monkeypatch):
     app = run_app()
     assert not app.exception
     assert any("build abcdef0" in c.value for c in app.caption)
+
+
+def test_page_explains_an_unreadable_store_instead_of_a_traceback(monkeypatch):
+    """The Hopsworks client raises plain exceptions, not RuntimeError."""
+    from padel_predictor.inference import dashboard
+
+    class HopsworksDown(Exception):
+        pass
+
+    def down(*args, **kwargs):
+        raise HopsworksDown("Metadata operation error")
+
+    monkeypatch.setattr(dashboard, "load_dashboard", down)
+    app = run_app()
+    assert not app.exception
+    assert "cannot be read right now" in app.error[0].value

@@ -160,3 +160,38 @@ def test_ui_command_runs_the_page_on_the_given_port():
     assert command[4].endswith("ui/app.py") and Path(command[4]).is_file()
     assert command[command.index("--server.port") + 1] == "8080"
     assert command[command.index("--server.address") + 1] == "0.0.0.0"
+
+
+class _HopsworksDown(Exception):
+    """Like hopsworks' RestAPIError: a plain Exception, not a RuntimeError."""
+
+
+#: The real loader; the client fixture replaces it with a no-op.
+_REAL_LOAD = api._State.load.__func__
+
+
+def test_an_unreadable_feature_store_leaves_the_api_answering(monkeypatch):
+    def down(*args, **kwargs):
+        raise _HopsworksDown("Metadata operation error")
+
+    monkeypatch.setattr(api._State, "predictor", None)
+    monkeypatch.setattr(api._State, "history", None)
+    monkeypatch.setattr(api._State, "error", None)
+    monkeypatch.setattr(api.Predictor, "load", down)
+    api._State.load()
+    body = api.health()
+    assert body["status"] == "degraded"
+    assert "Metadata operation error" in body["detail"]
+
+
+def test_a_failed_reload_keeps_the_model_that_is_serving(client, monkeypatch):
+    def down(*args, **kwargs):
+        raise _HopsworksDown("Metadata operation error")
+
+    monkeypatch.setattr(api.Predictor, "load", down)
+    monkeypatch.setattr(api._State, "load", classmethod(_REAL_LOAD))
+    monkeypatch.setattr(api._State, "loaded_at", None)
+    body = client.post("/reload").json()
+    assert body["status"] == "ok"
+    assert body["model_version"] == "3"
+    assert "reload failed, still serving 3" in body["detail"]

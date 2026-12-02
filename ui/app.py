@@ -11,6 +11,8 @@ and :mod:`padel_predictor.inference.monitoring`; this file only lays it out.
 
 from __future__ import annotations
 
+import logging
+
 import altair as alt
 import pandas as pd
 import streamlit as st
@@ -641,6 +643,13 @@ def main() -> None:
             "padel backfill --start 2025-09-01 --end 2026-09-01\n"
             "padel training-pipeline\n"
             "```"
+        )
+        return
+    except Exception as exc:  # noqa: BLE001 -- the feature store's client raises plain ones
+        logging.getLogger(__name__).exception("could not load the dashboard")
+        st.error(
+            f"The feature store or the registry cannot be read right now "
+            f"({type(exc).__name__}: {exc}). Try again in a minute."
         )
         return
     _init_builder(dash)

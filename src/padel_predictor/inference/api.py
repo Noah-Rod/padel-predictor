@@ -19,7 +19,6 @@ from padel_predictor import __version__, build_info
 from padel_predictor.common.config import get_pipeline_config, get_settings
 from padel_predictor.common.logging import get_logger
 from padel_predictor.inference.predict import (
-    ModelNotAvailableError,
     Predictor,
     known_players,
     load_history,
@@ -43,16 +42,29 @@ class _State:
 
     @classmethod
     def load(cls) -> None:
+        """Read the champion and the history; never raise.
+
+        Any failure is caught, not only the expected ones: the Hopsworks client
+        raises plain exceptions for an outage or an expired key, and one of
+        those escaping at startup would crash-loop the service with no /health
+        to say why. A failed reload keeps the model that is already serving.
+        """
         cls.loaded_at = time.monotonic()
         try:
-            cls.predictor = Predictor.load(get_settings(), get_pipeline_config())
-            cls.history = load_history(get_settings())
-            cls.error = None
-            logger.info("api ready with model version %s", cls.predictor.model_version)
-        except (ModelNotAvailableError, RuntimeError) as exc:
+            predictor = Predictor.load(get_settings(), get_pipeline_config())
+            history = load_history(get_settings())
+        except Exception as exc:  # noqa: BLE001 -- see the docstring
+            reason = str(exc) or type(exc).__name__
+            if cls.predictor is not None and cls.history is not None:
+                cls.error = f"reload failed, still serving {cls.predictor.model_version}: {reason}"
+                logger.exception("reload failed; keeping model %s", cls.predictor.model_version)
+                return
             # Start anyway: /health must be able to report *why* the app is not ready.
-            cls.predictor, cls.history, cls.error = None, None, str(exc)
-            logger.error("api started without a model: %s", exc)
+            cls.predictor, cls.history, cls.error = None, None, reason
+            logger.exception("api started without a model")
+            return
+        cls.predictor, cls.history, cls.error = predictor, history, None
+        logger.info("api ready with model version %s", predictor.model_version)
 
     @classmethod
     def require(cls) -> tuple[Predictor, pd.DataFrame]:
