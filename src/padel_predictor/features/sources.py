@@ -115,7 +115,9 @@ class SampleMatchSource:
 
         if not records:
             return empty_raw_matches()
-        return normalise_raw_matches(pd.DataFrame(records))
+        # Sides by the hash of the pair names, as for the live source, so a
+        # matchup entered in the builder lands on the side its fixture has.
+        return orient_teams(normalise_raw_matches(pd.DataFrame(records)))
 
     def fetch_rankings(self, start: dt.date, end: dt.date) -> pd.DataFrame:
         """Weekly snapshots: official points and a provider Elo per player.

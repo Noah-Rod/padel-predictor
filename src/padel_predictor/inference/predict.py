@@ -29,7 +29,11 @@ from padel_predictor.common.features import (
     unlabelled,
 )
 from padel_predictor.common.logging import get_logger
-from padel_predictor.common.schemas import deduplicate_matches, normalise_raw_matches
+from padel_predictor.common.schemas import (
+    deduplicate_matches,
+    normalise_raw_matches,
+    orient_teams,
+)
 from padel_predictor.training import registry
 from padel_predictor.training.registry import ModelHandle
 
@@ -183,6 +187,13 @@ class Predictor:
         feature state is replayed, so the resulting row is built by the same
         code that built every training row. The row carries the features next
         to the probability, which is what the front end shows as the reason.
+
+        Like every stored match, the two pairs are put on side A or B by the
+        hash of their names (:func:`~padel_predictor.common.schemas.orient_teams`),
+        not by the order they were entered in: the model is not symmetric, so
+        entering the same matchup the other way round would otherwise give a
+        probability that does not add up with the first. The row is returned
+        in the caller's order.
         """
         played_at = played_at or pd.Timestamp.now(tz="UTC") + pd.Timedelta(days=1)
         rank_points = _recent_rank_points(history)
@@ -207,11 +218,10 @@ class Predictor:
         )
         # Normalise the candidate first so both frames share dtypes; concatenating a
         # raw all-None `winner` column against a typed one changes dtypes under pandas 3.
+        oriented = orient_teams(normalise_raw_matches(candidate))
+        swapped = set(oriented.loc[0, ["team_a_player_1", "team_a_player_2"]]) != set(team_a)
         combined = normalise_raw_matches(
-            pd.concat(
-                [history[list(candidate.columns)], normalise_raw_matches(candidate)],
-                ignore_index=True,
-            )
+            pd.concat([history[list(candidate.columns)], oriented], ignore_index=True)
         )
 
         features = build_feature_frame(combined, self.config.features, rankings=self.rankings)
@@ -219,7 +229,8 @@ class Predictor:
         if row.empty:  # pragma: no cover -- defensive
             raise RuntimeError("the ad-hoc match did not survive feature building")
 
-        return self.predict_frame(row).iloc[0]
+        predicted = self.predict_frame(row).iloc[0]
+        return _flip_sides(predicted) if swapped else predicted
 
     def predict_matchup(
         self,
@@ -245,6 +256,29 @@ class Predictor:
             model_version=self.handle.version,
             predicted_at=str(predicted["predicted_at"]),
         )
+
+
+#: Team-A-minus-team-B features: their sign follows the side a pair is on.
+_DIFFERENCES: tuple[str, ...] = (
+    "elo_diff",
+    "rank_points_diff",
+    "form_diff",
+    "rest_days_diff",
+    "partnership_diff",
+)
+
+
+def _flip_sides(predicted: pd.Series) -> pd.Series:
+    """The same predicted row seen from the other side: B becomes A."""
+    out = predicted.copy()
+    for a, b in (("team_a_player_1", "team_b_player_1"), ("team_a_player_2", "team_b_player_2")):
+        out[a], out[b] = predicted[b], predicted[a]
+    for column in _DIFFERENCES:
+        out[column] = -predicted[column]
+    out["provider_elo_prob"] = 1.0 - predicted["provider_elo_prob"]
+    out["probability_team_a"] = 1.0 - predicted["probability_team_a"]
+    out["predicted_winner"] = "A" if out["probability_team_a"] >= 0.5 else "B"
+    return out
 
 
 def _recent_rank_points(history: pd.DataFrame) -> dict[str, float]:
