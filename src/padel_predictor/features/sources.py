@@ -295,7 +295,7 @@ class _PadelApiClient:
                 if retry_after > self.config.max_retry_after_seconds:
                     raise RateLimitExhausted(
                         f"padelapi.org quota exhausted (Retry-After {retry_after:.0f}s); "
-                        "re-run later, a backfill resumes from its last chunk"
+                        "re-run later"
                     )
                 logger.warning("rate limited on %s, waiting %.0fs", path, retry_after)
                 self._sleep(retry_after)

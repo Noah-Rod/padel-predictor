@@ -126,6 +126,31 @@ def test_a_backfill_after_the_daily_run_is_what_training_reads(settings, config)
     assert after["played_at"].min() < before["played_at"].min()
 
 
+def test_a_backfill_out_of_quota_says_where_to_resume(settings, config, monkeypatch):
+    from padel_predictor.features.sources import RateLimitExhausted, SampleMatchSource
+
+    calls = []
+    real_fetch = SampleMatchSource.fetch
+
+    def fetch(self, start, end):
+        calls.append(start)
+        if len(calls) == 3:
+            raise RateLimitExhausted("padelapi.org quota exhausted; re-run later")
+        return real_fetch(self, start, end)
+
+    monkeypatch.setattr(SampleMatchSource, "fetch", fetch)
+    with pytest.raises(RateLimitExhausted, match="--start 2026-03-03 --end 2026-06-30"):
+        pipeline.backfill(
+            start=dt.date(2026, 1, 2),
+            end=dt.date(2026, 6, 30),
+            chunk_days=30,
+            settings=settings,
+            config=config,
+        )
+    raw = storage.read_dataset(settings.feature_store_uri, storage.RAW_MATCHES)
+    assert raw["played_at"].max().date() < dt.date(2026, 3, 3)
+
+
 def test_backfill_rejects_a_reversed_range(settings, config):
     with pytest.raises(ValueError, match="after end"):
         pipeline.backfill(

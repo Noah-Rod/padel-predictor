@@ -304,7 +304,7 @@ a match counts as a fixture once both pairs are drawn. `/rankings` gives one
 weekly snapshot per Monday of the official points and the provider's Elo (top
 200 per category). Requests are paced under the plan's per-minute limit, a
 `429` waits for `Retry-After`, and a used-up daily quota stops the run with a
-clear error, so a backfill is resumed by running it again. What a run costs is
+clear error that names the `--start` to resume a backfill from. What a run costs is
 under "Limits and quotas" below.
 
 **Without a subscription.** `PADEL_API_PLAN=free` runs the same pipeline on the
@@ -381,7 +381,7 @@ the November 2026 runs; the provider limits are from padelapi.org's docs.
 | Limit | Free | Plus (paid) | How the pipeline handles it |
 | --- | --- | --- | --- |
 | Requests per minute | 10 | 60 | paced to 9 and 55 (`ingestion.requests_per_minute`) |
-| Requests per day | 2,000 | 4,000 | a `429` with a long `Retry-After` stops the run cleanly; rerun to resume |
+| Requests per day | 2,000 | 4,000 | a `429` with a long `Retry-After` stops the run cleanly and names the `--start` to resume from |
 | Requests per month | 50,000 | 50,000 | a daily run needs about 25 (free) to 60 (paid) |
 | Match history | last 6 months | full archive | `PADEL_API_PLAN=free` clamps the backfill to 183 days |
 | Ranking history | latest snapshot only | weekly snapshots | free: stored as first seen at fetch time; under the 7-day rule it never joins onto matches played before it was read |
@@ -421,7 +421,7 @@ ranking entries were read per player.
 Going back to 2023 adds about 2,200 requests and three hours. Run it in ranges
 of about a year: each then fits the 120-minute workflow limit and the 4,000
 daily requests. Each chunk is upserted, so a range that stops part-way loses
-nothing, and the next run continues from where it got to.
+nothing; the error names the `--start` of the first chunk that was not stored.
 
 **GitHub Actions**
 
