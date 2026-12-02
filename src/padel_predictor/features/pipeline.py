@@ -27,7 +27,7 @@ from padel_predictor.common.schemas import (
     normalise_raw_matches,
     normalise_raw_rankings,
 )
-from padel_predictor.features.sources import MatchSource, get_source
+from padel_predictor.features.sources import MatchSource, RateLimitExhausted, get_source
 
 logger = get_logger(__name__)
 
@@ -212,6 +212,8 @@ def backfill(
     Chunking keeps each request to the live source small enough to retry, and
     makes a partial failure resumable: already-written snapshots are kept and
     re-ingesting a window is idempotent (matches deduplicate by ``match_id``).
+    When the provider's quota runs out, the error names the ``--start`` to
+    resume from, the first chunk that was not stored.
     """
     if start > end:
         raise ValueError(f"start {start} is after end {end}")
@@ -228,15 +230,28 @@ def backfill(
     while cursor <= end:
         chunk_end = min(cursor + dt.timedelta(days=chunk_days - 1), end)
         logger.info("backfill chunk %s..%s", cursor, chunk_end)
-        chunk, raw_uri = ingest(cursor, chunk_end, settings.feature_store_uri, source, chunk_end)
+        try:
+            chunk, raw_uri = ingest(
+                cursor, chunk_end, settings.feature_store_uri, source, chunk_end
+            )
+            ranks = ingest_rankings(
+                cursor, chunk_end, settings.feature_store_uri, source, config, chunk_end
+            )
+        except RateLimitExhausted as exc:
+            # Every chunk before this one is stored: say where to pick up, so a
+            # rerun does not spend the next day's quota on them again.
+            raise RateLimitExhausted(
+                f"{exc}; the chunks before {cursor} are stored, resume with "
+                f"`padel backfill --start {cursor} --end {end}`"
+            ) from exc
         fetched_total += len(chunk)
-        ranks = ingest_rankings(
-            cursor, chunk_end, settings.feature_store_uri, source, config, chunk_end
-        )
         rankings_total += len(ranks)
         cursor = chunk_end + dt.timedelta(days=1)
 
-    history, features, features_uri = compute_features(settings.feature_store_uri, config, end)
+    # Dated by the run, not by `end`: the features are a rebuild of the whole
+    # store, and a backfill of an older range must not file them behind the
+    # last daily run's snapshot, which the Parquet store would then read first.
+    history, features, features_uri = compute_features(settings.feature_store_uri, config)
 
     result = FeatureRunResult(
         window_start=start,

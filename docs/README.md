@@ -8,7 +8,7 @@ must live here under exactly these names.
 | `proposal.pdf` | Thu 01.10.2026, 23:59 | Max. 2 pages. Problem statement · originality & motivation · data source & features · system design (with the FTI diagram embedded). Also submitted on ILIAS. |
 | `ms2_summary.pdf` | Thu 05.11.2026, 23:59 | Max. 2 pages. What MS2 achieved + a numbered response to every MS1 review point. |
 | `ms3_summary.pdf` | Thu 03.12.2026, 23:59 | Max. 2 pages. What MS3 achieved + a numbered response to every MS2 review point. |
-| `ms4_summary.pdf` | Sat 10.01.2027, 23:59 | Max. 2 pages. What changed in MS4 + a numbered response to every MS3 review point. |
+| `ms4_summary.pdf` | Sun 10.01.2027, 23:59 | Max. 2 pages. What changed in MS4 + a numbered response to every MS3 review point. |
 
 The repository is graded at the **last commit before each deadline**, so commit
 the PDF before 23:59 — not the morning after.
@@ -20,6 +20,8 @@ the PDF before 23:59 — not the morning after.
 | `architecture.svg` | The FTI diagram. Embedded in the root `README.md`; embed it in `proposal.pdf` too (the proposal must not use an ASCII diagram). |
 | `system.svg` | How the system runs: padelapi.org, the three GitHub Actions pipelines and their triggers, Hopsworks, W&B and Cloud Run, with the secrets and variables each needs. Embedded in the root `README.md`. |
 | `proposal.md` | Working draft of the proposal. Edit it, then export to `proposal.pdf`. |
+| `ms2_summary.md`, `ms3_summary.md`, `ms4_summary.md` | Working drafts of the milestone summaries; `ms4_summary.md` still waits for the MS3 reviews. |
+| `cover.png` | 1280 × 640 social preview for the repository (Settings → General → Social preview) and the mlops-lab.ch showcase. |
 | `build_pdf.py` | Markdown to PDF export used for every milestone document. |
 | `milestone_summary_template.md` | Structure for each `ms<n>_summary.pdf`, including the response-to-reviewers format. |
 

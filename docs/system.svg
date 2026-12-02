@@ -62,10 +62,10 @@
   <text x="852" y="247" font-weight="bold" font-size="13" fill="#5b21b6">3 · Inference pipeline</text>
   <text x="852" y="264" font-size="11" fill="#5b21b6">daily 06:00 UTC · on demand</text>
   <text x="852" y="284">• load the champion model</text>
-  <text x="852" y="301">• score drawn fixtures</text>
-  <text x="863" y="318">up to 7 days ahead</text>
-  <text x="852" y="335">• store each prediction with</text>
-  <text x="863" y="352">model version + time</text>
+  <text x="852" y="301">• score fixtures up to 7 days</text>
+  <text x="852" y="318">• store each prediction with</text>
+  <text x="863" y="335">model version + time</text>
+  <text x="852" y="352">• monitor: drift, live record</text>
 
   <!-- serving -->
   <rect x="1100" y="225" width="160" height="145" rx="8" fill="#ffffff" stroke="#6b7280" stroke-width="1.5" stroke-dasharray="6 4"/>

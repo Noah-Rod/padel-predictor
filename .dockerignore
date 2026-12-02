@@ -20,3 +20,4 @@ docs/
 !.env.example
 *.md
 !README.md
+deploy/

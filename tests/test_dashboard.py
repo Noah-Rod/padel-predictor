@@ -99,6 +99,38 @@ def test_a_match_without_a_start_time_counts_predictions_of_its_day(feature_conf
     assert next_day.empty
 
 
+def _with_players(row: dict, team_a: tuple[str, str], team_b: tuple[str, str]) -> dict:
+    return {
+        **row,
+        "team_a_player_1": team_a[0],
+        "team_a_player_2": team_a[1],
+        "team_b_player_1": team_b[0],
+        "team_b_player_2": team_b[1],
+    }
+
+
+def test_a_prediction_whose_pairs_changed_sides_is_turned_round(history, feature_config):
+    """A corrected name can put the pairs on the other sides after the prediction."""
+    features = build_feature_frame(history, feature_config).set_index("match_id")
+    result = features.loc["m5"]
+    team_a = (result["team_a_player_1"], result["team_a_player_2"])
+    team_b = (result["team_b_player_1"], result["team_b_player_2"])
+    as_played = _with_players(stored("m5", 0.8, "2026-01-08T06:00:00Z"), team_a, team_b)
+    the_other_way = _with_players(stored("m5", 0.2, "2026-01-08T06:00:00Z"), team_b, team_a)
+
+    for row in (as_played, the_other_way):
+        scored = score_predictions(pd.DataFrame([row]), features.reset_index())
+        assert scored["probability_team_a"].tolist() == [pytest.approx(0.8)]
+
+
+def test_a_prediction_for_another_pair_is_not_scored(history, feature_config):
+    features = build_feature_frame(history, feature_config).set_index("match_id")
+    result = features.loc["m5"]
+    team_b = (result["team_b_player_1"], result["team_b_player_2"])
+    replaced = _with_players(stored("m5", 0.8, "2026-01-08T06:00:00Z"), ("P9", "P8"), team_b)
+    assert score_predictions(pd.DataFrame([replaced]), features.reset_index()).empty
+
+
 def test_unplayed_and_unknown_matches_are_not_scored(history, feature_config):
     upcoming = make_match("next", "2026-01-12T10:00:00Z", ("P1", "P2"), ("P3", "P4"), None)
     combined = pd.concat([history, normalise_raw_matches(pd.DataFrame([upcoming]))])

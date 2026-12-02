@@ -22,6 +22,7 @@ from padel_predictor.training.dataset import (
     classification_metrics,
     provider_elo_probabilities,
     time_split,
+    unseen_by,
 )
 
 
@@ -161,6 +162,38 @@ def test_split_never_cuts_through_a_tournament(features):
     split = time_split(features, test_fraction=0.2)
     train_tournaments = set(features.loc[features["played_at"] <= split.train_end, "tournament"])
     assert not train_tournaments & set(split.meta_test["tournament"])
+
+
+def test_split_never_cuts_through_tournaments_of_the_same_week(config):
+    """A P2 and a FIP Gold run side by side; their rows interleave in time."""
+    import pandas as pd
+
+    from tests.conftest import make_match
+
+    rows = []
+    for week in range(30):
+        monday = pd.Timestamp("2026-01-05", tz="UTC") + pd.Timedelta(weeks=week)
+        for day, (event, first_day) in enumerate([("P2", 2), ("FIP Gold", 1)] * 3):
+            for slot in range(2):
+                played_at = monday + pd.Timedelta(days=first_day + day % 3, hours=10 + slot)
+                match = make_match(
+                    f"{event}-{week}-{day}-{slot}",
+                    played_at.isoformat(),
+                    (f"A{slot}", f"B{slot}"),
+                    (f"C{day}", f"D{day}"),
+                    "A" if (week + day + slot) % 2 else "B",
+                )
+                match["tournament"] = f"{event} week {week}"
+                rows.append(match)
+    features = build_feature_frame(pd.DataFrame(rows), config.features)
+
+    # 360 rows, 12 a week: 0.15 and 0.25 cut on a Thursday, inside both events.
+    for fraction in (0.1, 0.15, 0.2, 0.25, 0.33):
+        split = time_split(features, fraction)
+        train = set(split.meta_train["tournament"])
+        test = set(split.meta_test["tournament"])
+        assert train.isdisjoint(test), (fraction, sorted(train & test))
+        assert unseen_by(split, split.train_end).all()
 
 
 def test_provider_baseline_is_scored_on_every_test_row(features):
@@ -667,3 +700,155 @@ def test_without_the_provider_first_the_first_trained_model_is_promoted(settings
     assert result.promoted
     assert result.model_version == "v1"
     assert "no champion registered yet" in result.reason
+
+
+# --------------------------------------------------------------------------- #
+# Reading the champion from W&B
+# --------------------------------------------------------------------------- #
+class _FailingApi:
+    """Stands in for ``wandb.Api``; ``artifact`` raises the given error."""
+
+    default_entity = "someone"
+    error: Exception = RuntimeError("unset")
+
+    def artifact(self, path, type=None):  # noqa: A002 -- the wandb signature
+        raise self.error
+
+
+@pytest.fixture
+def wandb_settings(monkeypatch):
+    import wandb
+
+    monkeypatch.setenv("PADEL_TRACKING", "wandb")
+    monkeypatch.setattr(wandb, "Api", _FailingApi)
+    from padel_predictor.common.config import Settings
+
+    return Settings()
+
+
+def _missing_alias() -> ValueError:
+    return ValueError(
+        "artifact 'padel-match-winner:champion' not found in 'someone/padel-predictor'"
+    )
+
+
+def test_a_missing_champion_wrapped_by_wandb_reads_as_an_empty_registry(
+    wandb_settings, monkeypatch
+):
+    """wandb's Api.artifact re-raises its own not-found ValueError as a CommError."""
+    from wandb.errors import CommError
+
+    missing = _missing_alias()
+    monkeypatch.setattr(_FailingApi, "error", CommError(str(missing), missing))
+    assert registry.load_champion(wandb_settings) is None
+
+
+def test_a_server_error_wrapped_by_wandb_is_not_an_empty_registry(wandb_settings, monkeypatch):
+    from wandb.errors import CommError
+
+    error = CommError("HTTP 404 (Not Found)", ConnectionError("404"))
+    monkeypatch.setattr(_FailingApi, "error", error)
+    with pytest.raises(registry.RegistryUnavailableError):
+        registry.load_champion(wandb_settings)
+
+
+def test_a_missing_champion_through_the_real_wandb_wrapper(monkeypatch):
+    """Api.artifact itself, with only the lookup replaced by W&B's own not-found error."""
+    import wandb
+    from wandb.sdk.artifacts.artifact import Artifact
+
+    class OfflineApi(wandb.Api):
+        def __init__(self):  # no login, no network
+            self.settings = {"entity": "someone", "organization": None}
+            self._service_api = None
+
+        def _parse_artifact_path(self, path):
+            return tuple(path.split("/"))
+
+    def not_found(*args, **kwargs):
+        raise _missing_alias()
+
+    monkeypatch.setenv("PADEL_TRACKING", "wandb")
+    monkeypatch.setenv("WANDB_ENTITY", "someone")
+    monkeypatch.setattr(Artifact, "_from_name", staticmethod(not_found))
+    monkeypatch.setattr(wandb, "Api", OfflineApi)
+    from padel_predictor.common.config import Settings
+
+    assert registry.load_champion(Settings()) is None
+
+
+def test_a_missing_champion_alias_reads_as_an_empty_registry(wandb_settings, monkeypatch):
+    monkeypatch.setattr(
+        _FailingApi,
+        "error",
+        ValueError("artifact 'padel-match-winner:champion' not found in 'someone/padel-predictor'"),
+    )
+    assert registry.load_champion(wandb_settings) is None
+
+
+@pytest.mark.parametrize(
+    "error",
+    [ConnectionError("connection reset"), ValueError("Unable to parse response data")],
+)
+def test_a_registry_that_cannot_be_read_is_not_an_empty_one(wandb_settings, monkeypatch, error):
+    """Else a W&B outage during training would replace the served champion."""
+    monkeypatch.setattr(_FailingApi, "error", error)
+    with pytest.raises(registry.RegistryUnavailableError):
+        registry.load_champion(wandb_settings)
+
+
+def test_training_stops_instead_of_replacing_an_unreadable_champion(monkeypatch):
+    from padel_predictor.features import pipeline as feature_pipeline
+
+    end = dt.datetime.now(dt.UTC).date()
+    feature_pipeline.backfill(end - dt.timedelta(days=200), end - dt.timedelta(days=1))
+
+    def unreadable(settings=None):
+        raise registry.RegistryUnavailableError("W&B is down")
+
+    registered = []
+    monkeypatch.setattr(registry, "load_champion", unreadable)
+    monkeypatch.setattr(registry, "register_first_champion", lambda *a, **k: registered.append(a))
+    with pytest.raises(registry.RegistryUnavailableError):
+        pipeline.run()
+    assert registered == []
+
+
+def test_a_wandb_key_kept_only_in_dotenv_reaches_wandb(tmp_path, monkeypatch):
+    """The settings read .env, wandb reads the environment: hand the key over."""
+    import os
+
+    import wandb
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_text("WANDB_API_KEY=from-dotenv\n")
+    monkeypatch.delenv("WANDB_API_KEY", raising=False)
+    monkeypatch.setenv("PADEL_TRACKING", "wandb")
+    seen = {}
+
+    class RecordingApi(_FailingApi):
+        def __init__(self):
+            seen["key"] = os.environ.get("WANDB_API_KEY")
+
+    monkeypatch.setattr(wandb, "Api", RecordingApi)
+    monkeypatch.setattr(RecordingApi, "error", ValueError("artifact 'x' not found in 'y/z'"))
+    from padel_predictor.common.config import Settings
+
+    try:
+        assert registry.load_champion(Settings()) is None
+    finally:
+        # Set by the code under test, not through monkeypatch: undo it here.
+        os.environ.pop("WANDB_API_KEY", None)
+    assert seen["key"] == "from-dotenv"
+
+
+def test_a_wandb_key_in_the_environment_wins_over_dotenv(tmp_path, monkeypatch):
+    import os
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_text("WANDB_API_KEY=from-dotenv\n")
+    monkeypatch.setenv("WANDB_API_KEY", "from-environment")
+    from padel_predictor.common.config import Settings
+
+    registry._export_wandb_key(Settings())
+    assert os.environ["WANDB_API_KEY"] == "from-environment"

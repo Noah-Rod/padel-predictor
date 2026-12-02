@@ -92,6 +92,33 @@ def test_remote_uris_are_detected_and_joined():
     )
 
 
+@pytest.fixture
+def object_store(tmp_path):
+    """An fsspec in-memory bucket: the same code path as gs://, without a network."""
+    fsspec = pytest.importorskip("fsspec")
+    base = f"memory://{tmp_path.name}"
+    yield base
+    memory = fsspec.filesystem("memory")
+    if memory.exists(f"/{tmp_path.name}"):
+        memory.rm(f"/{tmp_path.name}", recursive=True)
+
+
+def test_an_object_store_reads_back_every_snapshot(object_store):
+    frame = pd.DataFrame({"match_id": ["a", "b"], "x": [1, 2]})
+    storage.write_snapshot(frame, object_store, storage.FEATURES, dt.date(2026, 11, 30))
+    storage.write_snapshot(
+        frame.assign(x=[3, 4]), object_store, storage.FEATURES, dt.date(2026, 12, 1)
+    )
+    assert len(storage.read_dataset(object_store, storage.FEATURES)) == 4
+    latest = storage.read_latest_snapshot(object_store, storage.FEATURES)
+    assert latest["x"].tolist() == [3, 4]
+
+
+def test_a_missing_dataset_on_an_object_store_reads_as_empty(object_store):
+    assert storage.read_dataset(object_store, storage.RAW_MATCHES).empty
+    assert storage.read_latest_snapshot(object_store, storage.FEATURES).empty
+
+
 def test_hopsworks_uris_select_the_hopsworks_backend():
     assert storage.is_hopsworks("hopsworks://padel_predictor")
     assert not storage.is_remote("hopsworks://padel_predictor")

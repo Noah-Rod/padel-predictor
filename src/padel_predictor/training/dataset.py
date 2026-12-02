@@ -75,16 +75,26 @@ def tournament_boundary(data: pd.DataFrame, cutoff: int) -> int:
 
     A tournament is never split between train and test: its early rounds would
     otherwise inform the evaluation of its late rounds through Elo and form.
+    A boundary is a row before which every tournament that started has also
+    ended. Several tournaments run in the same week (a P2 and a FIP Gold), so
+    their rows interleave in time order, and a row where only the name
+    changes is no boundary at all. Rows without a tournament bind nothing.
     Falls back to the row cutoff when no boundary leaves both sides non-empty.
     """
     if "tournament" not in data.columns or cutoff <= 0 or cutoff >= len(data):
         return cutoff
     names = data["tournament"].astype("string").fillna("").to_numpy()
-    boundaries = [i for i in range(1, len(names)) if names[i] != names[i - 1]]
+    last = {name: i for i, name in enumerate(names) if name}
+    boundaries, reach = [], -1
+    for i, name in enumerate(names):
+        # `reach`: the last row of any tournament seen before row i.
+        if i > 0 and reach < i:
+            boundaries.append(i)
+        if name:
+            reach = max(reach, last[name])
     if not boundaries:
         return cutoff
-    best = min(boundaries, key=lambda i: (abs(i - cutoff), i))
-    return best if 0 < best < len(data) else cutoff
+    return min(boundaries, key=lambda i: (abs(i - cutoff), i))
 
 
 def with_features(split: Split, columns: tuple[str, ...]) -> Split:

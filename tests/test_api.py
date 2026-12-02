@@ -50,6 +50,19 @@ def test_health_reports_the_deployed_model_version(client):
     assert body["model_version"] == "3"
 
 
+def test_health_reports_the_deployed_build(client, monkeypatch):
+    """The commit baked into the image tells which code serves the model."""
+    monkeypatch.setenv("PADEL_GIT_SHA", "0123456789abcdef0123456789abcdef01234567")
+    body = client.get("/health").json()
+    assert body["git_sha"] == "0123456789abcdef0123456789abcdef01234567"
+    assert body["app_version"] == api.app.version
+
+
+def test_health_reports_an_unknown_build_outside_the_image(client, monkeypatch):
+    monkeypatch.delenv("PADEL_GIT_SHA", raising=False)
+    assert client.get("/health").json()["git_sha"] == "unknown"
+
+
 def test_health_is_degraded_but_answering_without_a_model(unready_client):
     """Observability first: an unready service must still explain itself."""
     response = unready_client.get("/health")
@@ -102,3 +115,103 @@ def test_feature_order_is_the_contract():
     """The API and the model agree on feature order via one shared constant."""
     assert FEATURE_COLUMNS[0] == "elo_diff"
     assert len(set(FEATURE_COLUMNS)) == len(FEATURE_COLUMNS)
+
+
+def test_reload_reads_the_champion_again(client, monkeypatch):
+    calls = []
+    monkeypatch.setattr(api._State, "loaded_at", None)
+    monkeypatch.setattr(api._State, "load", classmethod(lambda cls: calls.append(1)))
+    response = client.post("/reload")
+    assert response.status_code == 200
+    assert calls == [1]
+    assert response.json()["model_version"] == "3"
+
+
+def test_reload_is_refused_right_after_a_load(client, monkeypatch):
+    """The API is public: a stream of reloads must not hammer the registry."""
+    import time
+
+    calls = []
+    monkeypatch.setattr(api._State, "loaded_at", time.monotonic())
+    monkeypatch.setattr(api._State, "load", classmethod(lambda cls: calls.append(1)))
+    response = client.post("/reload")
+    assert response.status_code == 429
+    assert int(response.headers["Retry-After"]) > 0
+    assert calls == []
+
+
+def test_the_api_listens_on_the_port_cloud_run_gives_it(monkeypatch):
+    from padel_predictor.common.config import Settings
+
+    monkeypatch.delenv("PADEL_API_PORT", raising=False)
+    monkeypatch.setenv("PORT", "8080")
+    assert Settings().api_port == 8080
+    monkeypatch.setenv("PADEL_API_PORT", "9000")
+    assert Settings().api_port == 9000
+
+
+def test_ui_command_runs_the_page_on_the_given_port():
+    from pathlib import Path
+
+    from padel_predictor.cli import ui_command
+
+    command = ui_command(8080)
+    assert command[1:4] == ["-m", "streamlit", "run"]
+    assert command[4].endswith("ui/app.py") and Path(command[4]).is_file()
+    assert command[command.index("--server.port") + 1] == "8080"
+    assert command[command.index("--server.address") + 1] == "0.0.0.0"
+
+
+class _HopsworksDown(Exception):
+    """Like hopsworks' RestAPIError: a plain Exception, not a RuntimeError."""
+
+
+#: The real loader; the client fixture replaces it with a no-op.
+_REAL_LOAD = api._State.load.__func__
+
+
+def test_an_unreadable_feature_store_leaves_the_api_answering(monkeypatch):
+    def down(*args, **kwargs):
+        raise _HopsworksDown("Metadata operation error")
+
+    monkeypatch.setattr(api._State, "predictor", None)
+    monkeypatch.setattr(api._State, "history", None)
+    monkeypatch.setattr(api._State, "error", None)
+    monkeypatch.setattr(api.Predictor, "load", down)
+    api._State.load()
+    body = api.health()
+    assert body["status"] == "degraded"
+    assert "Metadata operation error" in body["detail"]
+
+
+def test_a_failed_reload_keeps_the_model_that_is_serving(client, monkeypatch):
+    def down(*args, **kwargs):
+        raise _HopsworksDown("Metadata operation error")
+
+    monkeypatch.setattr(api.Predictor, "load", down)
+    monkeypatch.setattr(api._State, "load", classmethod(_REAL_LOAD))
+    monkeypatch.setattr(api._State, "loaded_at", None)
+    body = client.post("/reload").json()
+    assert body["status"] == "ok"
+    assert body["model_version"] == "3"
+    assert "reload failed, still serving 3" in body["detail"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"team_a": ["P1", "P2"], "team_b": ["P2", "P3"]},
+        {"team_a": ["P1", "P1"], "team_b": ["P3", "P4"]},
+        {"team_a": ["P1", "P2"], "team_b": ["P3", "P4"], "tier": "p3"},
+    ],
+    ids=["player on both teams", "player twice in a pair", "unknown tier"],
+)
+def test_predict_rejects_a_matchup_that_cannot_be_played(client, body):
+    assert client.post("/predict", json=body).status_code == 422
+
+
+def test_predict_accepts_a_tier_in_any_case(client):
+    body = {"team_a": ["P1", "P2"], "team_b": ["P3", "P4"], "tier": "Major"}
+    response = client.post("/predict", json=body)
+    assert response.status_code == 200
+    assert response.json()["tier"] == "major"

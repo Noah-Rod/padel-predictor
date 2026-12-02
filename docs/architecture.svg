@@ -63,9 +63,8 @@
   <!-- stretch -->
   <rect x="20" y="380" width="200" height="100" rx="8" fill="#ffffff" stroke="#9ca3af" stroke-width="1.5" stroke-dasharray="5 4"/>
   <text x="120" y="404" text-anchor="middle" font-weight="bold" fill="#4b5563">Stretch (optional)</text>
-  <text x="120" y="426" text-anchor="middle" fill="#4b5563">Evidently drift reports</text>
-  <text x="120" y="444" text-anchor="middle" fill="#4b5563">Grafana dashboard</text>
-  <text x="120" y="462" text-anchor="middle" fill="#4b5563">Terraform: bucket, Cloud Run</text>
+  <text x="120" y="432" text-anchor="middle" fill="#4b5563">Grafana dashboard</text>
+  <text x="120" y="452" text-anchor="middle" fill="#4b5563">Terraform: bucket, Cloud Run</text>
 
   <!-- inference pipeline -->
   <rect x="250" y="380" width="250" height="140" rx="8" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.5"/>
@@ -74,7 +73,7 @@
   <text x="262" y="445">• load champion model</text>
   <text x="262" y="464">• score fixtures up to 7 days ahead</text>
   <text x="262" y="483">• write predictions</text>
-  <text x="262" y="502">• score last pre-match predictions</text>
+  <text x="262" y="502">• score predictions, report drift</text>
 
   <!-- W&B -->
   <rect x="530" y="380" width="240" height="95" rx="8" fill="#fdf2f8" stroke="#db2777" stroke-width="1.5"/>

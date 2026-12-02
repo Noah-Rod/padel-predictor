@@ -1,19 +1,23 @@
 """Streamlit front end.
 
-Three views on one page: the upcoming matches with the champion's prediction,
-a matchup builder for any four players, and the track record of the stored
-predictions. The model and the store are loaded in this process, so the same
-file runs next to the API in Docker Compose and alone on a single-container
-host. Everything it shows is computed in
-:mod:`padel_predictor.inference.dashboard`; this file only lays it out.
+Four views on one page: the upcoming matches with the champion's prediction,
+a matchup builder for any four players, the track record of the stored
+predictions, and the monitoring of the champion's inputs. The model and the
+store are loaded in this process, so the same file runs next to the API in
+Docker Compose and alone on a single-container host such as Cloud Run.
+Everything it shows is computed in :mod:`padel_predictor.inference.dashboard`
+and :mod:`padel_predictor.inference.monitoring`; this file only lays it out.
 """
 
 from __future__ import annotations
+
+import logging
 
 import altair as alt
 import pandas as pd
 import streamlit as st
 
+from padel_predictor import build_info
 from padel_predictor.common.config import get_pipeline_config, get_settings
 from padel_predictor.inference.dashboard import (
     Dashboard,
@@ -22,9 +26,19 @@ from padel_predictor.inference.dashboard import (
     team_comparison,
     weekly_performance,
 )
+from padel_predictor.inference.monitoring import (
+    MODERATE,
+    NOT_JUDGED,
+    PREDICTION,
+    SIGNIFICANT,
+    STABLE,
+    MonitoringReport,
+    build_report,
+)
 from padel_predictor.inference.predict import ModelNotAvailableError
+from padel_predictor.training.registry import RegistryUnavailableError
 
-VIEWS = ("Upcoming matches", "Matchup builder", "Track record")
+VIEWS = ("Upcoming matches", "Matchup builder", "Track record", "Monitoring")
 TIER_LABELS = {
     "major": "Major",
     "finals": "Finals",
@@ -39,6 +53,21 @@ TIER_LABELS = {
 REFRESH_AFTER = "1h"
 MODEL_COLOUR = "#2a78d6"
 BASELINE_COLOUR = "#8a8984"
+STATUS_COLOURS = {
+    STABLE: MODEL_COLOUR,
+    MODERATE: "#d08b1f",
+    SIGNIFICANT: "#c8423b",
+    NOT_JUDGED: BASELINE_COLOUR,
+}
+INPUT_LABELS = {
+    "elo_diff": "In-house Elo",
+    "rank_points_diff": "Ranking points",
+    "form_diff": "Recent form",
+    "rest_days_diff": "Rest days",
+    "partnership_diff": "Matches as a pair",
+    "tier_level": "Event tier",
+    PREDICTION: "Favourite's predicted chance",
+}
 
 st.set_page_config(page_title="Padel Predictor", page_icon="🎾", layout="wide")
 
@@ -68,6 +97,15 @@ def _predict(
     }
 
 
+@st.cache_data(show_spinner=False)
+def _monitoring(loaded_at: str) -> MonitoringReport:
+    """The drift report of the loaded store; cached per data load."""
+    dash = _dashboard()
+    return build_report(
+        dash.predictor, dash.features, dash.scored, get_pipeline_config(), now=dash.loaded_at
+    )
+
+
 def _tiers() -> list[str]:
     levels = get_pipeline_config().features.tier_levels
     return sorted(levels, key=lambda tier: (-levels[tier], tier))
@@ -81,6 +119,41 @@ def _pair(first: str, second: str) -> str:
     return f"{first} / {second}"
 
 
+#: The builder's widgets and where their values are kept between views.
+#: Streamlit does not keep the state of a widget that a run does not draw: it
+#: drops it, or brings back a value the code once set. A visit to another view
+#: would otherwise reset the matchup.
+BUILDER_KEYS = {"team_a": "kept_team_a", "team_b": "kept_team_b", "tier": "kept_tier"}
+BUILDER_VIEW = "Matchup builder"
+
+
+def _set_builder(**values: object) -> None:
+    """Set builder widgets and the copies that outlive them."""
+    for key, value in values.items():
+        st.session_state[key] = value
+        st.session_state[BUILDER_KEYS[key]] = value
+
+
+def _restore_builder() -> None:
+    """Coming back from another view: the values the widgets had when last drawn.
+
+    While the builder stays open, its widgets hold the visitor's latest
+    choice and are left alone.
+    """
+    if st.session_state.get("last_view") == BUILDER_VIEW:
+        return
+    for key, kept in BUILDER_KEYS.items():
+        if kept in st.session_state:
+            st.session_state[key] = st.session_state[kept]
+
+
+def _keep_builder() -> None:
+    """Copy what the builder's widgets hold now, on every run that draws them."""
+    for key, kept in BUILDER_KEYS.items():
+        if key in st.session_state:
+            st.session_state[kept] = st.session_state[key]
+
+
 def _set_matchup(match: pd.Series) -> None:
     """Put a scheduled match into the builder.
 
@@ -89,9 +162,11 @@ def _set_matchup(match: pd.Series) -> None:
     swapping a player answers "what if they played this match instead".
     """
     tiers = _tiers()
-    st.session_state["team_a"] = [match["team_a_player_1"], match["team_a_player_2"]]
-    st.session_state["team_b"] = [match["team_b_player_1"], match["team_b_player_2"]]
-    st.session_state["tier"] = match["tier"] if match["tier"] in tiers else tiers[0]
+    _set_builder(
+        team_a=[match["team_a_player_1"], match["team_a_player_2"]],
+        team_b=[match["team_b_player_1"], match["team_b_player_2"]],
+        tier=match["tier"] if match["tier"] in tiers else tiers[0],
+    )
     st.session_state["played_at"] = match["played_at"]
     st.session_state["slot"] = f"{match['tournament']} · {match['round']}"
 
@@ -108,7 +183,7 @@ def _clear_slot() -> None:
 
 def _init_builder(dash: Dashboard) -> None:
     """First visit: start from the next upcoming match, else the four top-rated players."""
-    if "team_a" in st.session_state:
+    if BUILDER_KEYS["team_a"] in st.session_state:
         return
     tiers = _tiers()
     if not dash.upcoming.empty:
@@ -116,9 +191,7 @@ def _init_builder(dash: Dashboard) -> None:
         return
     _clear_slot()
     top = player_table(dash.history, dash.state).nlargest(4, "elo")["player"].tolist()
-    st.session_state["team_a"] = top[:2]
-    st.session_state["team_b"] = top[2:4]
-    st.session_state["tier"] = "p1" if "p1" in tiers else tiers[0]
+    _set_builder(team_a=top[:2], team_b=top[2:4], tier="p1" if "p1" in tiers else tiers[0])
 
 
 # --------------------------------------------------------------------------- #
@@ -283,10 +356,12 @@ def _builder_view(dash: Dashboard) -> None:
             args=(dash,),
         )
 
+    _restore_builder()
     left, right, side = st.columns([2, 2, 1])
     team_a = left.multiselect("Team A", names, max_selections=2, key="team_a")
     team_b = right.multiselect("Team B", names, max_selections=2, key="team_b")
     tier = side.selectbox("Event tier", _tiers(), format_func=_tier_label, key="tier")
+    _keep_builder()
 
     if len(team_a) != 2 or len(team_b) != 2:
         st.info("Choose two players for each team.")
@@ -487,6 +562,130 @@ def _track_record_view(dash: Dashboard) -> None:
     )
 
 
+def _monitoring_view(dash: Dashboard) -> None:
+    report = _monitoring(dash.loaded_at.isoformat())
+    banner = {SIGNIFICANT: st.error, MODERATE: st.warning, NOT_JUDGED: st.info}
+    banner.get(report.status, st.success)(report.headline(INPUT_LABELS))
+
+    first, second, third, fourth = st.columns(4)
+    first.metric(
+        "Reference",
+        f"{report.reference_rows:,} matches",
+        help=f"What the inputs are compared with: {report.reference_description()}.",
+    )
+    second.metric(
+        f"Last {report.window_days} days",
+        f"{report.current_rows:,} matches",
+        help=f"{report.scheduled_rows:,} of them scheduled, served by the champion now.",
+    )
+    own, live = report.live_champion, report.live
+    if own.get("matches", 0):
+        delta = (
+            None
+            if report.expected_log_loss is None
+            else f"{own['log_loss'] - report.expected_log_loss:+.3f} against its test set"
+        )
+        third.metric(
+            f"Live log loss, {report.model_version} ({int(own['matches']):,} scored)",
+            f"{own['log_loss']:.3f}",
+            delta=delta,
+            delta_color="inverse",
+        )
+    elif live.get("matches", 0):
+        third.metric(
+            f"Live log loss ({int(live['matches']):,} scored)",
+            f"{live['log_loss']:.3f}",
+            help=f"Made by earlier champions; {report.model_version} has no scored match yet.",
+        )
+    else:
+        third.metric("Live log loss", "n/a", help="No stored prediction has a result yet.")
+    fourth.metric(
+        "Last finished match",
+        "-" if report.last_finished_match is None else f"{report.last_finished_match:%d.%m.%Y}",
+        help="Newest ranking dated "
+        + ("-" if report.newest_ranking is None else f"{report.newest_ranking:%d.%m.%Y}"),
+    )
+    if report.performance_alert:
+        st.warning(
+            f"The champion's own stored predictions of the window score worse than it did "
+            f"on its test set, by more than {report.max_log_loss_increase:g} log loss."
+        )
+
+    if report.drift.empty:
+        st.caption("Nothing to compare yet: the store has no feature rows on one of the sides.")
+        return
+
+    st.subheader("How far each input moved")
+    moderate, significant = report.thresholds
+    drift = report.drift.assign(label=report.drift["feature"].map(INPUT_LABELS))
+    y = alt.Y("label:N", title=None, sort=None, axis=alt.Axis(labelLimit=240))
+    bars = (
+        alt.Chart(drift)
+        .mark_bar(cornerRadiusTopRight=4, cornerRadiusBottomRight=4, size=18)
+        .encode(
+            y=y,
+            x=alt.X("psi:Q", title="Population stability index"),
+            color=alt.Color(
+                "status:N",
+                title=None,
+                scale=alt.Scale(domain=list(STATUS_COLOURS), range=list(STATUS_COLOURS.values())),
+                legend=alt.Legend(orient="top"),
+            ),
+            tooltip=[
+                alt.Tooltip("label:N", title="Input"),
+                alt.Tooltip("psi:Q", title="PSI", format=".3f"),
+                alt.Tooltip("noise:Q", title="Sampling noise", format=".3f"),
+                alt.Tooltip("status:N", title="Status"),
+                alt.Tooltip("reference_mean:Q", title="Mean, reference", format=".3f"),
+                alt.Tooltip("current_mean:Q", title="Mean, now", format=".3f"),
+            ],
+        )
+    )
+    # Where sampling alone would reach: a bar has to pass its tick to count.
+    noise = (
+        alt.Chart(drift)
+        .mark_tick(color="#1f1f1f", thickness=2, size=14)
+        .encode(y=y, x="noise:Q", tooltip=[alt.Tooltip("noise:Q", title="Noise", format=".3f")])
+    )
+    rules = (
+        alt.Chart(pd.DataFrame({"psi": [moderate, significant]}))
+        .mark_rule(strokeDash=[4, 4], color=BASELINE_COLOUR)
+        .encode(x="psi:Q")
+    )
+    st.altair_chart(bars + noise + rules, width="stretch")
+    st.caption(
+        f"Each input of the last {report.window_days} days, played and scheduled, against "
+        f"{report.reference_description()} "
+        f"({report.reference_start:%d.%m.%Y} to {report.reference_end:%d.%m.%Y}). "
+        f"The tick is the sampling noise: what {report.null_quantile:.0%} of random samples "
+        "of the reference of the same size stay below. A bar counts as drift only past its "
+        f"tick and past {moderate:g} (moderate) or {significant:g} (significant). Drift is a "
+        "reason to look at the source, not to retrain: training runs after every feature "
+        "run anyway."
+    )
+    with st.expander("The numbers as a table"):
+        st.dataframe(
+            drift[["label", "psi", "noise", "status", "reference_mean", "current_mean"]].rename(
+                columns={
+                    "label": "Input",
+                    "psi": "PSI",
+                    "noise": "Sampling noise",
+                    "status": "Status",
+                    "reference_mean": "Mean, reference",
+                    "current_mean": "Mean, now",
+                }
+            ),
+            hide_index=True,
+            width="stretch",
+            column_config={
+                "PSI": st.column_config.NumberColumn(format="%.3f"),
+                "Sampling noise": st.column_config.NumberColumn(format="%.3f"),
+                "Mean, reference": st.column_config.NumberColumn(format="%.3f"),
+                "Mean, now": st.column_config.NumberColumn(format="%.3f"),
+            },
+        )
+
+
 def main() -> None:
     st.title("🎾 Padel Predictor")
     st.caption(
@@ -496,6 +695,9 @@ def main() -> None:
 
     try:
         dash = _dashboard()
+    except RegistryUnavailableError as exc:
+        st.error(f"The model registry cannot be read right now ({exc}). Try again in a minute.")
+        return
     except (ModelNotAvailableError, RuntimeError) as exc:
         st.error(f"The system is not ready yet: {exc}")
         st.info(
@@ -504,6 +706,13 @@ def main() -> None:
             "padel backfill --start 2025-09-01 --end 2026-09-01\n"
             "padel training-pipeline\n"
             "```"
+        )
+        return
+    except Exception as exc:  # noqa: BLE001 -- the feature store's client raises plain ones
+        logging.getLogger(__name__).exception("could not load the dashboard")
+        st.error(
+            f"The feature store or the registry cannot be read right now "
+            f"({type(exc).__name__}: {exc}). Try again in a minute."
         )
         return
     _init_builder(dash)
@@ -517,14 +726,31 @@ def main() -> None:
     if fourth.button("Reload now", help="Read the store and the champion again"):
         _dashboard.clear()
         _predict.clear()
+        _monitoring.clear()
         st.rerun()
+    build = build_info()
+    trained_to = dash.predictor.handle.train_end
+    st.caption(
+        f"Champion {dash.predictor.handle.name}:{dash.predictor.model_version}"
+        + ("" if trained_to is None else f", trained on matches up to {trained_to:%d.%m.%Y}")
+        + f" · app {build['version']}, build {build['git_sha_short']}"
+    )
 
     st.session_state.setdefault("view", VIEWS[0])
     view = st.segmented_control("View", VIEWS, key="view", label_visibility="collapsed")
+    try:
+        _render(view, dash)
+    finally:
+        st.session_state["last_view"] = view
+
+
+def _render(view: str | None, dash: Dashboard) -> None:
     if view == "Matchup builder":
         _builder_view(dash)
     elif view == "Track record":
         _track_record_view(dash)
+    elif view == "Monitoring":
+        _monitoring_view(dash)
     else:
         _upcoming_view(dash)
 

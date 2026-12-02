@@ -16,7 +16,7 @@ from functools import lru_cache
 from pathlib import Path
 
 import yaml
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import AliasChoices, BaseModel, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
@@ -68,9 +68,9 @@ class Settings(BaseSettings):
     )
     model_alias: str = Field(default="champion", validation_alias="PADEL_MODEL_ALIAS")
 
-    # Serving
+    # Serving. Cloud Run tells a container its port in PORT.
     api_host: str = Field(default="0.0.0.0", validation_alias="PADEL_API_HOST")
-    api_port: int = Field(default=8000, validation_alias="PADEL_API_PORT")
+    api_port: int = Field(default=8000, validation_alias=AliasChoices("PADEL_API_PORT", "PORT"))
     api_url: str = Field(default="http://localhost:8000", validation_alias="PADEL_API_URL")
 
     def masked(self) -> dict[str, str]:
@@ -196,6 +196,33 @@ class InferenceConfig(BaseModel):
     horizon_days: int = 7
 
 
+class MonitoringConfig(BaseModel):
+    # `padel monitor` compares the feature rows of the last `window_days`, plus
+    # the scheduled matches being served, with the rows the champion was trained on.
+    window_days: int = 28
+    # The reference is the champion's training rows of its last `reference_days`:
+    # Elo spreads and partnership counts grow with history, so the first seasons
+    # would make them look drifted forever.
+    reference_days: int = 365
+    # Fewer rows than this on either side: no verdict, the estimate is too noisy.
+    min_rows: int = 50
+    # Population stability index: below `psi_moderate` stable, from it moderate,
+    # from `psi_significant` significant drift.
+    psi_moderate: float = 0.1
+    psi_significant: float = 0.25
+    # Bins per feature, cut at the reference's quantiles. A feature with at most
+    # this many distinct values gets one bin per value.
+    bins: int = 10
+    # A month's sample has a PSI well above 0 without any drift. Drift counts only
+    # above the PSI that `null_quantile` of `null_samples` random samples of the
+    # reference, of the same size, stay below.
+    null_samples: int = 200
+    null_quantile: float = 0.95
+    # The live log loss may exceed the champion's test log loss by this much
+    # (over at least `min_rows` scored matches) before the report flags it.
+    max_log_loss_increase: float = 0.05
+
+
 class PipelineConfig(BaseModel):
     """Typed view of ``config/settings.yaml``."""
 
@@ -203,6 +230,7 @@ class PipelineConfig(BaseModel):
     features: FeatureConfig = Field(default_factory=FeatureConfig)
     training: TrainingConfig = Field(default_factory=TrainingConfig)
     inference: InferenceConfig = Field(default_factory=InferenceConfig)
+    monitoring: MonitoringConfig = Field(default_factory=MonitoringConfig)
 
 
 def _settings_file() -> Path | None:

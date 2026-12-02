@@ -65,7 +65,9 @@ class MatchSource(Protocol):
 #: should be mistaken for a real player's results.
 SAMPLE_PLAYER_COUNT = 40
 SAMPLE_TIERS = ("major", "p1", "p2", "challenger")
-SAMPLE_ROUNDS = ("R32", "R16", "QF", "SF", "F")
+#: The round of each of a day's slots. As in a real draw, a later slot never has
+#: an earlier round: a day is replayed in draw order before clock order.
+SAMPLE_ROUNDS = ("R32", "R32", "R16", "QF", "SF", "F")
 #: Tournaments run Wednesday to Sunday.
 SAMPLE_MATCH_WEEKDAYS = frozenset({2, 3, 4, 5, 6})
 SAMPLE_MATCHES_PER_DAY = 6
@@ -115,7 +117,9 @@ class SampleMatchSource:
 
         if not records:
             return empty_raw_matches()
-        return normalise_raw_matches(pd.DataFrame(records))
+        # Sides by the hash of the pair names, as for the live source, so a
+        # matchup entered in the builder lands on the side its fixture has.
+        return orient_teams(normalise_raw_matches(pd.DataFrame(records)))
 
     def fetch_rankings(self, start: dt.date, end: dt.date) -> pd.DataFrame:
         """Weekly snapshots: official points and a provider Elo per player.
@@ -167,10 +171,12 @@ class SampleMatchSource:
             strength_b = _player_strength(b1) + _player_strength(b2)
             p_a_wins = 1.0 / (1.0 + math.exp(-1.6 * (strength_a - strength_b)))
 
-            # A match in the future has no result yet -- that is what inference predicts.
-            winner: str | None = None
-            if played_at <= now:
-                winner = "A" if rng.random() < p_a_wins else "B"
+            # Drawn for every match, played or not: skipping it for a fixture would
+            # shift the day's later draws, and a fixture would change players
+            # once it is played. A match in the future has no result yet --
+            # that is what inference predicts.
+            draw = rng.random()
+            winner = ("A" if draw < p_a_wins else "B") if played_at <= now else None
 
             out.append(
                 {
@@ -178,7 +184,7 @@ class SampleMatchSource:
                     "played_at": played_at,
                     "tournament": tournament,
                     "tier": tier,
-                    "round": SAMPLE_ROUNDS[slot % len(SAMPLE_ROUNDS)],
+                    "round": SAMPLE_ROUNDS[min(slot, len(SAMPLE_ROUNDS) - 1)],
                     "team_a_player_1": _player_name(a1),
                     "team_a_player_2": _player_name(a2),
                     "team_b_player_1": _player_name(b1),
@@ -293,7 +299,7 @@ class _PadelApiClient:
                 if retry_after > self.config.max_retry_after_seconds:
                     raise RateLimitExhausted(
                         f"padelapi.org quota exhausted (Retry-After {retry_after:.0f}s); "
-                        "re-run later, a backfill resumes from its last chunk"
+                        "re-run later"
                     )
                 logger.warning("rate limited on %s, waiting %.0fs", path, retry_after)
                 self._sleep(retry_after)
@@ -428,11 +434,16 @@ class HttpMatchSource:
 
         records: list[dict[str, Any]] = []
         with self._client() as client:
+            # One day of margin on each side: the window below is cut on the UTC
+            # day, tournaments are listed by their own dates, and an evening
+            # final west of UTC falls on the next UTC day. Without the margin, a
+            # backfill chunk ending on a tournament's last day drops that final
+            # and the next chunk no longer lists the tournament.
             tournaments = client.paginate(
                 "/tournaments",
                 {
-                    "after_date": start.isoformat(),
-                    "before_date": end.isoformat(),
+                    "after_date": (start - dt.timedelta(days=1)).isoformat(),
+                    "before_date": (end + dt.timedelta(days=1)).isoformat(),
                     "level": ",".join(self.config.levels),
                     "format": "pairs",
                     "sort_by": "start_date",
@@ -626,7 +637,8 @@ class HttpMatchSource:
 
         Kept: ``finished`` and ``retired`` with their winner, and every other
         status whose two pairs are known as an unlabelled fixture. Dropped: a
-        walkover, bye or ``not_played``, a match whose pairs are not drawn yet,
+        walkover, bye or ``not_played``, a qualifying-draw match, a match whose
+        pairs are not drawn yet,
         and a finished match whose winner the free plan hides -- it is neither
         a label nor a fixture. Records missing a key are dropped rather than
         silently filled, so a schema change upstream shows up as a row-count
@@ -636,12 +648,23 @@ class HttpMatchSource:
             return empty_raw_matches()
 
         rows: list[dict[str, Any]] = []
-        skipped = {"not played": 0, "pairs unknown": 0, "winner hidden": 0, "no date": 0}
+        skipped = {
+            "not played": 0,
+            "qualifying": 0,
+            "pairs unknown": 0,
+            "winner hidden": 0,
+            "no date": 0,
+        }
         for record in records:
             try:
                 status = record["status"]
                 if status in DROPPED_STATUSES:
                     skipped["not played"] += 1
+                    continue
+                # Main draws only, as the proposal scopes it. A draw named
+                # anything else than qualifying (or none) is kept.
+                if str(record.get("draw") or "").strip().lower().startswith("qual"):
+                    skipped["qualifying"] += 1
                     continue
                 team_1 = _pair(record["players"]["team_1"])
                 team_2 = _pair(record["players"]["team_2"])

@@ -98,3 +98,69 @@ def test_track_record_says_so_when_nothing_is_scored_yet(live_store):
     app.segmented_control(key="view").set_value("Track record").run()
     assert not app.exception
     assert "No stored prediction has a result yet" in app.info[0].value
+
+
+def test_monitoring_view_shows_the_drift_of_every_input(live_store):
+    app = run_app()
+    app.segmented_control(key="view").set_value("Monitoring").run()
+    assert not app.exception
+    banners = [*app.success, *app.warning, *app.error, *app.info]
+    assert any(b.value.startswith("Drift:") for b in banners)
+    assert not any("elo_diff" in b.value for b in banners)
+    assert [m.label for m in app.metric][4] == "Reference"
+
+
+def test_page_says_which_build_and_model_are_deployed(live_store, monkeypatch):
+    monkeypatch.setenv("PADEL_GIT_SHA", "abcdef0123456789")
+    app = run_app()
+    assert not app.exception
+    assert any("build abcdef0" in c.value for c in app.caption)
+
+
+def test_page_explains_an_unreadable_store_instead_of_a_traceback(monkeypatch):
+    """The Hopsworks client raises plain exceptions, not RuntimeError."""
+    from padel_predictor.inference import dashboard
+
+    class HopsworksDown(Exception):
+        pass
+
+    def down(*args, **kwargs):
+        raise HopsworksDown("Metadata operation error")
+
+    monkeypatch.setattr(dashboard, "load_dashboard", down)
+    app = run_app()
+    assert not app.exception
+    assert "cannot be read right now" in app.error[0].value
+
+
+def test_an_unreachable_registry_is_not_mistaken_for_an_empty_one(monkeypatch):
+    from padel_predictor.inference import dashboard
+    from padel_predictor.training.registry import RegistryUnavailableError
+
+    def down(*args, **kwargs):
+        raise RegistryUnavailableError("could not read the champion: CommError")
+
+    monkeypatch.setattr(dashboard, "load_dashboard", down)
+    app = run_app()
+    assert not app.exception
+    assert "registry cannot be read right now" in app.error[0].value
+    assert not app.info  # no "run the pipelines first"
+
+
+def test_builder_keeps_the_matchup_while_another_view_is_open(live_store):
+    """Streamlit forgets the widgets of a view that is not drawn; the builder must not."""
+    app = run_app()
+    app.segmented_control(key="view").set_value("Matchup builder").run()
+    names = app.multiselect(key="team_a").options
+    chosen_a, chosen_b = [names[0], names[1]], [names[2], names[3]]
+    app.multiselect(key="team_a").set_value(chosen_a)
+    app.multiselect(key="team_b").set_value(chosen_b)
+    app.selectbox(key="tier").set_value("major")
+    app.run()
+
+    app.segmented_control(key="view").set_value("Track record").run()
+    app.segmented_control(key="view").set_value("Matchup builder").run()
+    assert not app.exception
+    assert app.multiselect(key="team_a").value == chosen_a
+    assert app.multiselect(key="team_b").value == chosen_b
+    assert app.selectbox(key="tier").value == "major"

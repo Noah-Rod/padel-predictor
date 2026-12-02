@@ -40,19 +40,29 @@ PLAYER_COLUMNS: tuple[str, ...] = (
 
 VALID_WINNERS: frozenset[str] = frozenset({"A", "B"})
 
-#: Draw order of the round labels. Matches without a start time share their
-#: day's midnight, and a pair plays several rounds of one event in a few days,
-#: so on equal ``played_at`` the earlier round has to be replayed first.
+#: Draw order of the round labels. A pair plays several rounds of one event in
+#: a few days, sometimes two on one day, so within a day the earlier round has
+#: to be replayed first.
 ROUND_ORDER: dict[str, int] = {"G": 0, "R64": 1, "R32": 2, "R16": 3, "QF": 4, "SF": 5, "F": 6}
 
 
 def chronological(df: pd.DataFrame) -> pd.DataFrame:
-    """Sort matches by start time, then round, then ``match_id``."""
+    """Sort matches by day, then round, then start time, then ``match_id``.
+
+    Within a day the draw decides before the clock. A match without an
+    announced start time is stored at midnight of its day, and the provider
+    times some matches of a day and not others, so by the clock an untimed
+    quarter-final would be replayed before the same morning's timed round of
+    16, and its result would reach that match's feature row. Two matches of
+    one pair on one day are two rounds of one event, so ordering a day by
+    round never puts a pair's later match first.
+    """
+    day = pd.to_datetime(df["played_at"], utc=True).dt.normalize()
     round_rank = df["round"].map(ROUND_ORDER).fillna(-1) if "round" in df else 0
     return (
-        df.assign(_round_rank=round_rank)
-        .sort_values(["played_at", "_round_rank", "match_id"], kind="stable")
-        .drop(columns="_round_rank")
+        df.assign(_day=day, _round_rank=round_rank)
+        .sort_values(["_day", "_round_rank", "played_at", "match_id"], kind="stable")
+        .drop(columns=["_day", "_round_rank"])
         .reset_index(drop=True)
     )
 

@@ -11,13 +11,18 @@ developer all start the same code the same way::
     padel training-window
     padel elo-k
     padel inference-pipeline
+    padel monitor
     padel matchup --team-a "Player 01,Player 02" --team-b "Player 03,Player 04"
     padel serve
+    padel ui
 """
 
 from __future__ import annotations
 
 import datetime as dt
+import os
+import sys
+from pathlib import Path
 
 import typer
 
@@ -143,6 +148,18 @@ def inference_pipeline() -> None:
     typer.echo(result.summary())
 
 
+@app.command("monitor")
+def monitor(
+    track: bool = typer.Option(
+        True, "--track/--no-track", help="Log the report as a monitoring run (never as a model)."
+    ),
+) -> None:
+    """Feature and prediction drift against the champion's training rows, and its live record."""
+    from padel_predictor.inference import monitoring
+
+    typer.echo(monitoring.run(track=track).to_markdown())
+
+
 @app.command("matchup")
 def matchup(
     team_a: str = typer.Option(..., help='Two players, comma separated: "Name 1,Name 2".'),
@@ -169,10 +186,52 @@ def matchup(
 
 @app.command("serve")
 def serve() -> None:
-    """Run the prediction API."""
+    """Run the prediction API (on PADEL_API_PORT, else PORT, else 8000)."""
     from padel_predictor.inference.api import main as serve_api
 
     serve_api()
+
+
+def ui_script() -> Path:
+    """``ui/app.py``: next to the working directory (the image), else in the repository."""
+    from padel_predictor.common.config import REPO_ROOT
+
+    candidates = [Path.cwd() / "ui" / "app.py", REPO_ROOT / "ui" / "app.py"]
+    found = next((c for c in candidates if c.is_file()), None)
+    if found is None:
+        raise typer.BadParameter(f"ui/app.py not found in {[str(c) for c in candidates]}")
+    return found
+
+
+def ui_command(port: int) -> list[str]:
+    """The Streamlit command line ``padel ui`` replaces itself with."""
+    return [
+        sys.executable,
+        "-m",
+        "streamlit",
+        "run",
+        str(ui_script()),
+        "--server.port",
+        str(port),
+        "--server.address",
+        "0.0.0.0",
+        "--server.headless",
+        "true",
+    ]
+
+
+@app.command("ui")
+def ui(
+    port: int | None = typer.Option(None, help="Port to listen on. Defaults to PORT, else 8501."),
+) -> None:
+    """Run the Streamlit front end.
+
+    One entrypoint for every host: Docker Compose, Cloud Run (which sets PORT)
+    and a local clone. The process is replaced by Streamlit's, so a stop
+    signal from the platform reaches it directly.
+    """
+    command = ui_command(port or int(os.getenv("PORT", "8501")))
+    os.execv(command[0], command)
 
 
 if __name__ == "__main__":  # pragma: no cover

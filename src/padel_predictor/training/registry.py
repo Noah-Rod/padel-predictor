@@ -25,6 +25,7 @@ uses ``train_end`` to score the champion only on matches it has never seen.
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import uuid
 from contextlib import contextmanager
@@ -43,6 +44,10 @@ logger = get_logger(__name__)
 MODEL_FILENAME = "model.joblib"
 
 
+class RegistryUnavailableError(RuntimeError):
+    """The registry could not be read, which is not the same as holding no champion."""
+
+
 @dataclass(frozen=True)
 class ModelHandle:
     """A loaded model plus the provenance the UI and API report."""
@@ -54,6 +59,8 @@ class ModelHandle:
     run_id: str | None = None
     #: The last match the model was trained on; ``None`` when it was not recorded.
     train_end: pd.Timestamp | None = None
+    #: What was recorded with the model: its test metrics and promotion reason.
+    metadata: dict[str, Any] = field(default_factory=dict)
 
     @property
     def uri(self) -> str:
@@ -119,7 +126,14 @@ def start_run(
 
 
 def load_champion(settings: Settings | None = None) -> ModelHandle | None:
-    """Load the model carrying the champion alias, or ``None`` if there is none."""
+    """Load the model carrying the champion alias, or ``None`` if there is none.
+
+    Raises:
+        RegistryUnavailableError: the registry could not be asked. That must
+            not read as an empty registry: the training pipeline would then
+            register the provider's Elo as the first champion and move the
+            alias off the model being served.
+    """
     settings = settings or get_settings()
     if _backend(settings) == "wandb":
         return _wandb_load(settings)
@@ -163,6 +177,18 @@ def should_promote(
 # --------------------------------------------------------------------------- #
 # Weights & Biases
 # --------------------------------------------------------------------------- #
+def _export_wandb_key(settings: Settings) -> None:
+    """Hand a key read from ``.env`` to W&B, which only looks in the environment.
+
+    The settings read ``.env``, but ``wandb`` reads ``WANDB_API_KEY`` from the
+    process environment, so a key kept only in ``.env`` never reached it. A key
+    already in the environment (GitHub Actions, Cloud Run) is left as it is.
+    """
+    key = settings.wandb_api_key.get_secret_value()
+    if key and not os.environ.get("WANDB_API_KEY"):
+        os.environ["WANDB_API_KEY"] = key
+
+
 def _wandb_path(settings: Settings, api: Any, alias: str) -> str:
     entity = settings.wandb_entity or api.default_entity
     return f"{entity}/{settings.wandb_project}/{settings.registered_model_name}:{alias}"
@@ -172,6 +198,7 @@ class _WandbRun:
     def __init__(self, settings: Settings, name: str, job_type: str) -> None:
         import wandb
 
+        _export_wandb_key(settings)
         self.settings = settings
         self.run = wandb.init(
             project=settings.wandb_project,
@@ -221,22 +248,47 @@ class _WandbRun:
             version=version,
             alias=self.settings.model_alias if promote else "latest",
             run_id=self.run_id,
+            metadata=dict(metadata),
         )
 
     def finish(self) -> None:
         self.run.finish()
 
 
+def _is_missing(exc: BaseException) -> bool:
+    """Whether W&B said the project, artifact or alias does not exist.
+
+    W&B raises a ``ValueError`` saying "... not found in ..." for those, the
+    normal first run of a registry, but ``Api.artifact`` wraps every error in a
+    ``CommError`` that keeps the original in ``exc`` (and re-raises it bare in
+    debug mode). Anything else -- network, auth, a server error -- is not a
+    missing champion.
+    """
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, ValueError) and "not found" in str(current):
+            return True
+        current = getattr(current, "exc", None) or current.__cause__ or current.__context__
+    return False
+
+
 def _wandb_load(settings: Settings) -> ModelHandle | None:
     import wandb
 
+    _export_wandb_key(settings)
     api = wandb.Api()
     path = _wandb_path(settings, api, settings.model_alias)
     try:
         artifact = api.artifact(path, type="model")
-    except Exception as exc:  # noqa: BLE001 -- a missing alias is the normal first-run case
-        logger.info("no model at %s yet (%s)", path, type(exc).__name__)
-        return None
+    except Exception as exc:  # noqa: BLE001 -- sorted into "missing" and "unreadable"
+        if _is_missing(exc):
+            logger.info("no model at %s yet (%s)", path, exc)
+            return None
+        raise RegistryUnavailableError(
+            f"could not read {path}: {type(exc).__name__}: {exc}"
+        ) from exc
     with tempfile.TemporaryDirectory() as tmp:
         model = joblib.load(Path(artifact.download(root=tmp)) / MODEL_FILENAME)
     producer = artifact.logged_by()
@@ -252,6 +304,7 @@ def _wandb_load(settings: Settings) -> ModelHandle | None:
         alias=settings.model_alias,
         run_id=producer.id if producer is not None else None,
         train_end=parse_train_end(train_end),
+        metadata=dict(artifact.metadata or {}),
     )
 
 
@@ -310,6 +363,7 @@ class _LocalRun:
             version=version,
             alias=self.settings.model_alias if promote else "latest",
             run_id=self.run_id,
+            metadata=dict(metadata),
         )
 
     def finish(self) -> None:
@@ -339,4 +393,5 @@ def _local_load(settings: Settings) -> ModelHandle | None:
         alias=settings.model_alias,
         run_id=metadata.get("run_id"),
         train_end=parse_train_end(train_end),
+        metadata=metadata,
     )

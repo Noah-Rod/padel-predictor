@@ -421,7 +421,9 @@ def run_elo_k(
     if chosen == current:
         selection += ", the current value."
     else:
-        # The same paired interval as on the test set, so a lucky pick shows.
+        # The same paired interval as on the test set. It is taken on the
+        # matches that chose K, so it flatters the pick: the test columns,
+        # which played no part in the choice, are what judge it.
         evaluation = config.training.evaluation
         gap = bootstrap_log_loss_difference(
             folded[chosen][0],
@@ -435,10 +437,12 @@ def run_elo_k(
             f", against K = {current:g} now: {gap['mean']:+.4f} "
             f"[{gap['ci_low']:+.4f}, {gap['ci_high']:+.4f}] on those matches, "
             + (
-                "reliably better."
+                "better there."
                 if gap["beats_baseline"]
-                else "not distinguishable from the current value."
+                else "not distinguishable from the current value there."
             )
+            + " The interval is taken on the matches that chose K, so it flatters the pick;"
+            " the test columns judge it."
         )
     selection += " The test columns did not enter the choice."
     return _report(
