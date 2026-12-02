@@ -22,6 +22,7 @@ from padel_predictor.training.dataset import (
     classification_metrics,
     provider_elo_probabilities,
     time_split,
+    unseen_by,
 )
 
 
@@ -161,6 +162,38 @@ def test_split_never_cuts_through_a_tournament(features):
     split = time_split(features, test_fraction=0.2)
     train_tournaments = set(features.loc[features["played_at"] <= split.train_end, "tournament"])
     assert not train_tournaments & set(split.meta_test["tournament"])
+
+
+def test_split_never_cuts_through_tournaments_of_the_same_week(config):
+    """A P2 and a FIP Gold run side by side; their rows interleave in time."""
+    import pandas as pd
+
+    from tests.conftest import make_match
+
+    rows = []
+    for week in range(30):
+        monday = pd.Timestamp("2026-01-05", tz="UTC") + pd.Timedelta(weeks=week)
+        for day, (event, first_day) in enumerate([("P2", 2), ("FIP Gold", 1)] * 3):
+            for slot in range(2):
+                played_at = monday + pd.Timedelta(days=first_day + day % 3, hours=10 + slot)
+                match = make_match(
+                    f"{event}-{week}-{day}-{slot}",
+                    played_at.isoformat(),
+                    (f"A{slot}", f"B{slot}"),
+                    (f"C{day}", f"D{day}"),
+                    "A" if (week + day + slot) % 2 else "B",
+                )
+                match["tournament"] = f"{event} week {week}"
+                rows.append(match)
+    features = build_feature_frame(pd.DataFrame(rows), config.features)
+
+    # 360 rows, 12 a week: 0.15 and 0.25 cut on a Thursday, inside both events.
+    for fraction in (0.1, 0.15, 0.2, 0.25, 0.33):
+        split = time_split(features, fraction)
+        train = set(split.meta_train["tournament"])
+        test = set(split.meta_test["tournament"])
+        assert train.isdisjoint(test), (fraction, sorted(train & test))
+        assert unseen_by(split, split.train_end).all()
 
 
 def test_provider_baseline_is_scored_on_every_test_row(features):
