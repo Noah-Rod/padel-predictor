@@ -195,3 +195,23 @@ def test_a_failed_reload_keeps_the_model_that_is_serving(client, monkeypatch):
     assert body["status"] == "ok"
     assert body["model_version"] == "3"
     assert "reload failed, still serving 3" in body["detail"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"team_a": ["P1", "P2"], "team_b": ["P2", "P3"]},
+        {"team_a": ["P1", "P1"], "team_b": ["P3", "P4"]},
+        {"team_a": ["P1", "P2"], "team_b": ["P3", "P4"], "tier": "p3"},
+    ],
+    ids=["player on both teams", "player twice in a pair", "unknown tier"],
+)
+def test_predict_rejects_a_matchup_that_cannot_be_played(client, body):
+    assert client.post("/predict", json=body).status_code == 422
+
+
+def test_predict_accepts_a_tier_in_any_case(client):
+    body = {"team_a": ["P1", "P2"], "team_b": ["P3", "P4"], "tier": "Major"}
+    response = client.post("/predict", json=body)
+    assert response.status_code == 200
+    assert response.json()["tier"] == "major"

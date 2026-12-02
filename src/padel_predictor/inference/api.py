@@ -13,7 +13,7 @@ from typing import Any
 
 import pandas as pd
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from padel_predictor import __version__, build_info
 from padel_predictor.common.config import get_pipeline_config, get_settings
@@ -100,7 +100,26 @@ class MatchupRequest(BaseModel):
         cleaned = [p.strip() for p in players]
         if any(not p for p in cleaned):
             raise ValueError("player names must not be empty")
+        if len(set(cleaned)) != len(cleaned):
+            raise ValueError("a pair needs two different players")
         return cleaned
+
+    @field_validator("tier")
+    @classmethod
+    def _known_tier(cls, tier: str) -> str:
+        # An unknown tier would be encoded as level 0, which no training row has.
+        known = get_pipeline_config().features.tier_levels
+        key = tier.strip().lower()
+        if known and key not in known:
+            raise ValueError(f"unknown tier {tier!r}; expected one of {sorted(known)}")
+        return key
+
+    @model_validator(mode="after")
+    def _two_different_pairs(self) -> MatchupRequest:
+        both = sorted(set(self.team_a) & set(self.team_b))
+        if both:
+            raise ValueError(f"{', '.join(both)} cannot play on both teams")
+        return self
 
 
 @app.get("/health")
