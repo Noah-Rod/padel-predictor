@@ -459,3 +459,20 @@ def test_a_sample_fixture_keeps_its_players_once_it_is_played():
     assert [[m[c] for c in players] for m in before] == [[m[c] for c in players] for m in after]
     assert all(m["winner"] is None for m in before)
     assert all(m["winner"] in {"A", "B"} for m in after)
+
+
+@pytest.mark.parametrize("draw", ["qualy", "Qualification", "qualifying"])
+def test_qualifying_draw_matches_are_left_out(draw):
+    out = HttpMatchSource.parse_records(
+        [_match(1, draw=draw), _match(2), _match(3, draw=None), _match(4, draw="final_stage")]
+    )
+    assert sorted(out["match_id"]) == ["2", "3", "4"]
+
+
+def test_tournaments_are_listed_with_a_day_of_margin(monkeypatch):
+    """A final on the next UTC day must stay listed by the chunk that ends on it."""
+    api = FakePadelApi()
+    _source(monkeypatch, api).fetch(dt.date(2026, 3, 1), dt.date(2026, 3, 31))
+    listing = next(r for r in api.requests if r.url.path == "/api/tournaments")
+    assert listing.url.params["after_date"] == "2026-02-28"
+    assert listing.url.params["before_date"] == "2026-04-01"

@@ -430,11 +430,16 @@ class HttpMatchSource:
 
         records: list[dict[str, Any]] = []
         with self._client() as client:
+            # One day of margin on each side: the window below is cut on the UTC
+            # day, tournaments are listed by their own dates, and an evening
+            # final west of UTC falls on the next UTC day. Without the margin, a
+            # backfill chunk ending on a tournament's last day drops that final
+            # and the next chunk no longer lists the tournament.
             tournaments = client.paginate(
                 "/tournaments",
                 {
-                    "after_date": start.isoformat(),
-                    "before_date": end.isoformat(),
+                    "after_date": (start - dt.timedelta(days=1)).isoformat(),
+                    "before_date": (end + dt.timedelta(days=1)).isoformat(),
                     "level": ",".join(self.config.levels),
                     "format": "pairs",
                     "sort_by": "start_date",
@@ -628,7 +633,8 @@ class HttpMatchSource:
 
         Kept: ``finished`` and ``retired`` with their winner, and every other
         status whose two pairs are known as an unlabelled fixture. Dropped: a
-        walkover, bye or ``not_played``, a match whose pairs are not drawn yet,
+        walkover, bye or ``not_played``, a qualifying-draw match, a match whose
+        pairs are not drawn yet,
         and a finished match whose winner the free plan hides -- it is neither
         a label nor a fixture. Records missing a key are dropped rather than
         silently filled, so a schema change upstream shows up as a row-count
@@ -638,12 +644,23 @@ class HttpMatchSource:
             return empty_raw_matches()
 
         rows: list[dict[str, Any]] = []
-        skipped = {"not played": 0, "pairs unknown": 0, "winner hidden": 0, "no date": 0}
+        skipped = {
+            "not played": 0,
+            "qualifying": 0,
+            "pairs unknown": 0,
+            "winner hidden": 0,
+            "no date": 0,
+        }
         for record in records:
             try:
                 status = record["status"]
                 if status in DROPPED_STATUSES:
                     skipped["not played"] += 1
+                    continue
+                # Main draws only, as the proposal scopes it. A draw named
+                # anything else than qualifying (or none) is kept.
+                if str(record.get("draw") or "").strip().lower().startswith("qual"):
+                    skipped["qualifying"] += 1
                     continue
                 team_1 = _pair(record["players"]["team_1"])
                 team_2 = _pair(record["players"]["team_2"])
