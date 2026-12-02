@@ -131,3 +131,17 @@ def test_page_explains_an_unreadable_store_instead_of_a_traceback(monkeypatch):
     app = run_app()
     assert not app.exception
     assert "cannot be read right now" in app.error[0].value
+
+
+def test_an_unreachable_registry_is_not_mistaken_for_an_empty_one(monkeypatch):
+    from padel_predictor.inference import dashboard
+    from padel_predictor.training.registry import RegistryUnavailableError
+
+    def down(*args, **kwargs):
+        raise RegistryUnavailableError("could not read the champion: CommError")
+
+    monkeypatch.setattr(dashboard, "load_dashboard", down)
+    app = run_app()
+    assert not app.exception
+    assert "registry cannot be read right now" in app.error[0].value
+    assert not app.info  # no "run the pipelines first"

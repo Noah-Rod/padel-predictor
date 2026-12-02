@@ -36,6 +36,7 @@ from padel_predictor.inference.monitoring import (
     build_report,
 )
 from padel_predictor.inference.predict import ModelNotAvailableError
+from padel_predictor.training.registry import RegistryUnavailableError
 
 VIEWS = ("Upcoming matches", "Matchup builder", "Track record", "Monitoring")
 TIER_LABELS = {
@@ -657,6 +658,9 @@ def main() -> None:
 
     try:
         dash = _dashboard()
+    except RegistryUnavailableError as exc:
+        st.error(f"The model registry cannot be read right now ({exc}). Try again in a minute.")
+        return
     except (ModelNotAvailableError, RuntimeError) as exc:
         st.error(f"The system is not ready yet: {exc}")
         st.info(
