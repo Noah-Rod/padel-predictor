@@ -236,7 +236,10 @@ def backfill(
         rankings_total += len(ranks)
         cursor = chunk_end + dt.timedelta(days=1)
 
-    history, features, features_uri = compute_features(settings.feature_store_uri, config, end)
+    # Dated by the run, not by `end`: the features are a rebuild of the whole
+    # store, and a backfill of an older range must not file them behind the
+    # last daily run's snapshot, which the Parquet store would then read first.
+    history, features, features_uri = compute_features(settings.feature_store_uri, config)
 
     result = FeatureRunResult(
         window_start=start,

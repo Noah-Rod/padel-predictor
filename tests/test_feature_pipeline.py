@@ -109,6 +109,23 @@ def test_backfill_loads_a_range_in_chunks(settings, config):
     assert raw["played_at"].dt.date.max() <= end
 
 
+def test_a_backfill_after_the_daily_run_is_what_training_reads(settings, config):
+    """Backfilling an older range must not leave the last daily snapshot in front."""
+    pipeline.run(lookback_days=7, horizon_days=7, settings=settings, config=config)
+    before = storage.read_latest_snapshot(settings.feature_store_uri, storage.FEATURES)
+
+    today = dt.datetime.now(dt.UTC).date()
+    pipeline.backfill(
+        start=today - dt.timedelta(days=120),
+        end=today - dt.timedelta(days=60),
+        settings=settings,
+        config=config,
+    )
+    after = storage.read_latest_snapshot(settings.feature_store_uri, storage.FEATURES)
+    assert len(after) > len(before)
+    assert after["played_at"].min() < before["played_at"].min()
+
+
 def test_backfill_rejects_a_reversed_range(settings, config):
     with pytest.raises(ValueError, match="after end"):
         pipeline.backfill(
