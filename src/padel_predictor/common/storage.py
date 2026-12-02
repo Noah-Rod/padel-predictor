@@ -157,6 +157,23 @@ def _local_snapshot_files(base_uri: str, dataset: str) -> list[Path]:
     return sorted(root.glob(f"*/{_DATASET_FILENAMES[dataset]}"))
 
 
+def _remote_snapshot_files(base_uri: str, dataset: str) -> list[str]:
+    """Every snapshot file of ``dataset`` on object storage, oldest first.
+
+    pandas does not expand a glob in a remote path, so the files are listed
+    through fsspec, which pandas reads them with. The partitions are named by
+    date, so their sorted order is their age.
+    """
+    import fsspec
+
+    pattern = join_uri(base_uri, dataset, "*", _DATASET_FILENAMES[dataset])
+    try:
+        fs, _ = fsspec.core.url_to_fs(pattern)
+        return [fs.unstrip_protocol(path) for path in sorted(fs.glob(pattern))]
+    except (FileNotFoundError, OSError):
+        return []
+
+
 def read_dataset(base_uri: str, dataset: str) -> pd.DataFrame:
     """Read every snapshot of ``dataset`` and concatenate them.
 
@@ -165,16 +182,11 @@ def read_dataset(base_uri: str, dataset: str) -> pd.DataFrame:
     """
     if is_hopsworks(base_uri):
         return _hopsworks_read(base_uri, dataset)
-    if is_remote(base_uri):
-        # fsspec expands the glob; a missing prefix raises, which we treat as empty.
-        pattern = join_uri(base_uri, dataset, "*", _DATASET_FILENAMES[dataset])
-        try:
-            return pd.read_parquet(pattern)
-        except (FileNotFoundError, OSError, ValueError):
-            logger.warning("no snapshots found for %s under %s", dataset, base_uri)
-            return pd.DataFrame()
-
-    files = _local_snapshot_files(base_uri, dataset)
+    files = (
+        _remote_snapshot_files(base_uri, dataset)
+        if is_remote(base_uri)
+        else _local_snapshot_files(base_uri, dataset)
+    )
     if not files:
         logger.warning("no snapshots found for %s under %s", dataset, base_uri)
         return pd.DataFrame()
@@ -190,11 +202,11 @@ def read_latest_snapshot(base_uri: str, dataset: str) -> pd.DataFrame:
     """
     if is_hopsworks(base_uri):
         return _hopsworks_read(base_uri, dataset)
-    if is_remote(base_uri):
-        # Without a listing API we cannot cheaply find the newest prefix, so fall
-        # back to reading everything; callers deduplicate by key anyway.
-        return read_dataset(base_uri, dataset)
-    files = _local_snapshot_files(base_uri, dataset)
+    files = (
+        _remote_snapshot_files(base_uri, dataset)
+        if is_remote(base_uri)
+        else _local_snapshot_files(base_uri, dataset)
+    )
     if not files:
         logger.warning("no snapshots found for %s under %s", dataset, base_uri)
         return pd.DataFrame()
