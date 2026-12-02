@@ -355,3 +355,20 @@ def test_rest_is_the_gap_of_the_pair_s_most_recently_active_player(feature_confi
     state.update(("P2", "P8"), ("P6", "P9"), pd.Timestamp("2026-01-08T10:00:00Z"), 1)
     rest = state.team_rest_days(("P1", "P2"), pd.Timestamp("2026-01-10T10:00:00Z"))
     assert rest == pytest.approx(2.0)
+
+
+def test_an_untimed_later_round_does_not_leak_into_the_timed_earlier_one(feature_config):
+    """Flipping the quarter-final must not change the same day's round of 16."""
+    rows = [
+        make_match("old", "2026-03-01T10:00:00Z", ("A1", "A2"), ("B1", "B2"), "A"),
+        make_match("r16", "2026-03-07T10:00:00Z", ("A1", "A2"), ("C1", "C2"), "A"),
+        make_match("qf", "2026-03-07T00:00:00Z", ("A1", "A2"), ("B1", "B2"), "A"),
+    ]
+    frame = pd.DataFrame(rows)
+    frame["round"] = ["F", "R16", "QF"]
+    flipped = frame.assign(winner=["A", "A", "B"])
+
+    original = build_feature_frame(frame, feature_config).set_index("match_id")
+    altered = build_feature_frame(flipped, feature_config).set_index("match_id")
+    columns = list(FEATURE_COLUMNS)
+    pd.testing.assert_series_equal(original.loc["r16", columns], altered.loc["r16", columns])

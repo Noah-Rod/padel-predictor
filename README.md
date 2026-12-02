@@ -113,9 +113,10 @@ A few design decisions carry most of the weight:
   and live snapshots alike at the next rebuild, with no rewrite of the store.
   A snapshot first seen more than a week after its date keeps that time.
 - **Same-day rounds replay in draw order.** Matches without an announced start
-  time fall back to midnight of the day played, so several rounds of one event
-  can share a timestamp. Ties are broken by round, so a quarter-final is never
-  replayed before that day's round of 16 and cannot leak into it.
+  time fall back to midnight of the day played, and the provider times some
+  matches of a day and not others. Within a day the round therefore decides
+  before the clock, so an untimed quarter-final is never replayed before that
+  morning's timed round of 16 and cannot leak into it.
 - **The champion is judged on matches it has never seen.** The test set is the
   newest fifth of the store, so backfilling older history moves it back in time,
   and the current champion may have been trained on matches that are now test

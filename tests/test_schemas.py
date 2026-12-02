@@ -181,3 +181,26 @@ def test_rounds_on_the_same_timestamp_replay_in_draw_order():
     frame["round"] = ["QF", "R16"]
     out = normalise_raw_matches(frame)
     assert out["round"].tolist() == ["R16", "QF"]
+
+
+def test_an_untimed_later_round_replays_after_a_timed_earlier_one():
+    """The provider times some matches of a day and not others: the draw decides."""
+    rows = [
+        make_match("qf", "2026-03-07T00:00:00Z", ("A1", "A2"), ("C1", "C2")),
+        make_match("r16", "2026-03-07T10:00:00Z", ("A1", "A2"), ("B1", "B2")),
+        make_match("next-day", "2026-03-08T09:00:00Z", ("A1", "A2"), ("D1", "D2")),
+    ]
+    frame = pd.DataFrame(rows)
+    frame["round"] = ["QF", "R16", "R64"]
+    out = normalise_raw_matches(frame)
+    assert out["match_id"].tolist() == ["r16", "qf", "next-day"]
+
+
+def test_matches_of_one_round_keep_their_clock_order():
+    rows = [
+        make_match("late", "2026-03-07T18:00:00Z", ("A1", "A2"), ("B1", "B2")),
+        make_match("early", "2026-03-07T09:00:00Z", ("C1", "C2"), ("D1", "D2")),
+    ]
+    frame = pd.DataFrame(rows)
+    frame["round"] = ["R32", "R32"]
+    assert normalise_raw_matches(frame)["match_id"].tolist() == ["early", "late"]
