@@ -693,6 +693,57 @@ def wandb_settings(monkeypatch):
     return Settings()
 
 
+def _missing_alias() -> ValueError:
+    return ValueError(
+        "artifact 'padel-match-winner:champion' not found in 'someone/padel-predictor'"
+    )
+
+
+def test_a_missing_champion_wrapped_by_wandb_reads_as_an_empty_registry(
+    wandb_settings, monkeypatch
+):
+    """wandb's Api.artifact re-raises its own not-found ValueError as a CommError."""
+    from wandb.errors import CommError
+
+    missing = _missing_alias()
+    monkeypatch.setattr(_FailingApi, "error", CommError(str(missing), missing))
+    assert registry.load_champion(wandb_settings) is None
+
+
+def test_a_server_error_wrapped_by_wandb_is_not_an_empty_registry(wandb_settings, monkeypatch):
+    from wandb.errors import CommError
+
+    error = CommError("HTTP 404 (Not Found)", ConnectionError("404"))
+    monkeypatch.setattr(_FailingApi, "error", error)
+    with pytest.raises(registry.RegistryUnavailableError):
+        registry.load_champion(wandb_settings)
+
+
+def test_a_missing_champion_through_the_real_wandb_wrapper(monkeypatch):
+    """Api.artifact itself, with only the lookup replaced by W&B's own not-found error."""
+    import wandb
+    from wandb.sdk.artifacts.artifact import Artifact
+
+    class OfflineApi(wandb.Api):
+        def __init__(self):  # no login, no network
+            self.settings = {"entity": "someone", "organization": None}
+            self._service_api = None
+
+        def _parse_artifact_path(self, path):
+            return tuple(path.split("/"))
+
+    def not_found(*args, **kwargs):
+        raise _missing_alias()
+
+    monkeypatch.setenv("PADEL_TRACKING", "wandb")
+    monkeypatch.setenv("WANDB_ENTITY", "someone")
+    monkeypatch.setattr(Artifact, "_from_name", staticmethod(not_found))
+    monkeypatch.setattr(wandb, "Api", OfflineApi)
+    from padel_predictor.common.config import Settings
+
+    assert registry.load_champion(Settings()) is None
+
+
 def test_a_missing_champion_alias_reads_as_an_empty_registry(wandb_settings, monkeypatch):
     monkeypatch.setattr(
         _FailingApi,

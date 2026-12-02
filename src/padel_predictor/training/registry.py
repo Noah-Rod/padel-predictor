@@ -255,6 +255,25 @@ class _WandbRun:
         self.run.finish()
 
 
+def _is_missing(exc: BaseException) -> bool:
+    """Whether W&B said the project, artifact or alias does not exist.
+
+    W&B raises a ``ValueError`` saying "... not found in ..." for those, the
+    normal first run of a registry, but ``Api.artifact`` wraps every error in a
+    ``CommError`` that keeps the original in ``exc`` (and re-raises it bare in
+    debug mode). Anything else -- network, auth, a server error -- is not a
+    missing champion.
+    """
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, ValueError) and "not found" in str(current):
+            return True
+        current = getattr(current, "exc", None) or current.__cause__ or current.__context__
+    return False
+
+
 def _wandb_load(settings: Settings) -> ModelHandle | None:
     import wandb
 
@@ -263,14 +282,10 @@ def _wandb_load(settings: Settings) -> ModelHandle | None:
     path = _wandb_path(settings, api, settings.model_alias)
     try:
         artifact = api.artifact(path, type="model")
-    except ValueError as exc:
-        # W&B answers a missing project, artifact or alias with a ValueError
-        # saying "... not found ...": the normal first run of a registry.
-        if "not found" not in str(exc):
-            raise RegistryUnavailableError(f"could not read {path}: {exc}") from exc
-        logger.info("no model at %s yet (%s)", path, exc)
-        return None
-    except Exception as exc:  # noqa: BLE001 -- network, auth or server errors
+    except Exception as exc:  # noqa: BLE001 -- sorted into "missing" and "unreadable"
+        if _is_missing(exc):
+            logger.info("no model at %s yet (%s)", path, exc)
+            return None
         raise RegistryUnavailableError(
             f"could not read {path}: {type(exc).__name__}: {exc}"
         ) from exc
