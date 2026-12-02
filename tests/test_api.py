@@ -115,3 +115,48 @@ def test_feature_order_is_the_contract():
     """The API and the model agree on feature order via one shared constant."""
     assert FEATURE_COLUMNS[0] == "elo_diff"
     assert len(set(FEATURE_COLUMNS)) == len(FEATURE_COLUMNS)
+
+
+def test_reload_reads_the_champion_again(client, monkeypatch):
+    calls = []
+    monkeypatch.setattr(api._State, "loaded_at", None)
+    monkeypatch.setattr(api._State, "load", classmethod(lambda cls: calls.append(1)))
+    response = client.post("/reload")
+    assert response.status_code == 200
+    assert calls == [1]
+    assert response.json()["model_version"] == "3"
+
+
+def test_reload_is_refused_right_after_a_load(client, monkeypatch):
+    """The API is public: a stream of reloads must not hammer the registry."""
+    import time
+
+    calls = []
+    monkeypatch.setattr(api._State, "loaded_at", time.monotonic())
+    monkeypatch.setattr(api._State, "load", classmethod(lambda cls: calls.append(1)))
+    response = client.post("/reload")
+    assert response.status_code == 429
+    assert int(response.headers["Retry-After"]) > 0
+    assert calls == []
+
+
+def test_the_api_listens_on_the_port_cloud_run_gives_it(monkeypatch):
+    from padel_predictor.common.config import Settings
+
+    monkeypatch.delenv("PADEL_API_PORT", raising=False)
+    monkeypatch.setenv("PORT", "8080")
+    assert Settings().api_port == 8080
+    monkeypatch.setenv("PADEL_API_PORT", "9000")
+    assert Settings().api_port == 9000
+
+
+def test_ui_command_runs_the_page_on_the_given_port():
+    from pathlib import Path
+
+    from padel_predictor.cli import ui_command
+
+    command = ui_command(8080)
+    assert command[1:4] == ["-m", "streamlit", "run"]
+    assert command[4].endswith("ui/app.py") and Path(command[4]).is_file()
+    assert command[command.index("--server.port") + 1] == "8080"
+    assert command[command.index("--server.address") + 1] == "0.0.0.0"

@@ -16,7 +16,7 @@ from functools import lru_cache
 from pathlib import Path
 
 import yaml
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import AliasChoices, BaseModel, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
@@ -68,9 +68,9 @@ class Settings(BaseSettings):
     )
     model_alias: str = Field(default="champion", validation_alias="PADEL_MODEL_ALIAS")
 
-    # Serving
+    # Serving. Cloud Run tells a container its port in PORT.
     api_host: str = Field(default="0.0.0.0", validation_alias="PADEL_API_HOST")
-    api_port: int = Field(default=8000, validation_alias="PADEL_API_PORT")
+    api_port: int = Field(default=8000, validation_alias=AliasChoices("PADEL_API_PORT", "PORT"))
     api_url: str = Field(default="http://localhost:8000", validation_alias="PADEL_API_URL")
 
     def masked(self) -> dict[str, str]:

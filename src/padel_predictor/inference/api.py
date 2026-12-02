@@ -7,6 +7,7 @@ model and the match history are loaded once at startup and refreshed through
 
 from __future__ import annotations
 
+import time
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -26,6 +27,10 @@ from padel_predictor.inference.predict import (
 
 logger = get_logger(__name__)
 
+#: ``POST /reload`` re-reads the registry and the whole store. The API is public
+#: on Cloud Run, so a reload is refused within this many seconds of the last one.
+RELOAD_MIN_INTERVAL_SECONDS = 60.0
+
 
 class _State:
     """Process-wide model and history, refreshable at runtime."""
@@ -33,9 +38,12 @@ class _State:
     predictor: Predictor | None = None
     history: pd.DataFrame | None = None
     error: str | None = None
+    #: ``time.monotonic()`` of the last load attempt, successful or not.
+    loaded_at: float | None = None
 
     @classmethod
     def load(cls) -> None:
+        cls.loaded_at = time.monotonic()
         try:
             cls.predictor = Predictor.load(get_settings(), get_pipeline_config())
             cls.history = load_history(get_settings())
@@ -147,7 +155,15 @@ def predict(request: MatchupRequest) -> dict[str, Any]:
 
 @app.post("/reload")
 def reload_model() -> dict[str, Any]:
-    """Re-read the champion model and the match history."""
+    """Re-read the champion model and the match history, at most once a minute."""
+    if _State.loaded_at is not None:
+        wait = RELOAD_MIN_INTERVAL_SECONDS - (time.monotonic() - _State.loaded_at)
+        if wait > 0:
+            raise HTTPException(
+                status_code=429,
+                detail=f"the model was loaded less than {RELOAD_MIN_INTERVAL_SECONDS:.0f} s ago",
+                headers={"Retry-After": str(int(wait) + 1)},
+            )
     _State.load()
     return health()
 

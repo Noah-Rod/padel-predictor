@@ -27,8 +27,7 @@ services:
 
   ui:
     build: .
-    command:
-      ["streamlit", "run", "ui/app.py", "--server.port=8501", "--server.address=0.0.0.0"]
+    command: ["padel", "ui", "--port", "8501"]
     environment:
       PADEL_FEATURE_STORE_URI: ${PADEL_FEATURE_STORE_URI:-/app/data/feature_store}
       HOPSWORKS_API_KEY: ${HOPSWORKS_API_KEY:-}
