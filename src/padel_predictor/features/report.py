@@ -74,8 +74,8 @@ class DataReport:
         rule = (
             "the publication time as stored"
             if lag is None
-            else f"{lag:g} days after the date it is labelled with, in a backfill and "
-            "in a live run alike"
+            else f"{lag:g} day{'' if lag == 1 else 's'} after the date it is labelled with, "
+            "in a backfill and in a live run alike"
         )
         lines = [
             "",
@@ -97,10 +97,19 @@ class DataReport:
                 f"(median {delay.median():.1f}). The run is daily, so each may have "
                 "appeared up to a day earlier."
             )
-            if lag is not None and delay.max() > lag:
+            # The first ranking a live run ever saw was simply the current one
+            # that day, however long it had been out: its delay only says when
+            # the observation began, so it does not judge the rule.
+            judged = delay.iloc[1:] if len(delay) > 1 else delay
+            if lag is not None and judged.max() > lag:
                 lines.append(
-                    f"**The rule is too early:** a ranking was first seen {delay.max():.1f} "
+                    f"**The rule is too early:** a ranking was first seen {judged.max():.1f} "
                     f"days after its date, later than the {lag:g} days the features assume."
+                )
+            elif lag is not None and delay.iloc[0] > lag:
+                lines.append(
+                    f"The first one, {delay.iloc[0]:.1f} days, is when the live runs began, "
+                    "not when it appeared; it is not held against the rule."
                 )
             lines += ["", "| Ranking dated | First seen (UTC) | Days after its date |"]
             lines.append("| --- | --- | ---: |")

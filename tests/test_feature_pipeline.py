@@ -66,6 +66,12 @@ def test_the_report_lists_when_each_ranking_was_first_seen():
     assert "too early" not in text
     # A lag below what was observed would let a ranking in before it existed.
     assert "**The rule is too early:**" in report(2)
+    # The first ranking a live run saw only dates the start of the observation.
+    assert "**The rule is too early:** a ranking was first seen 3.2" in report(1.5)
+    delays.loc[delays.index[-1], "delay_days"] = 0.5
+    assert "too early" not in report(1)
+    assert "The first one, 1.2 days, is when the live runs began" in report(1)
+    assert "published 1 day after" in report(1)
 
 
 def test_run_writes_raw_and_feature_snapshots(settings, config):
