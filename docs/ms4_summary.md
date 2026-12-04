@@ -1,6 +1,10 @@
 # MS4 Summary — Padel Predictor
 
 > Working draft for `docs/ms4_summary.pdf` (max. 2 pages, due 10.01.2027).
+> **Not deployed yet (04.12):** the repository variable `GCP_PROJECT_ID` is not
+> set, so the Deploy workflow only publishes the image and skips the Cloud Run
+> job. Run `deploy/gcp-setup.sh` once (README, "Deploy to Cloud Run") before the
+> first bullet below is true.
 > Section 2 waits for the MS3 reviews (10.12). Fill in the live URL, the video
 > link and the numbers of the last runs, then delete this quote block and export
 > with `python docs/build_pdf.py docs/ms4_summary.md`.
