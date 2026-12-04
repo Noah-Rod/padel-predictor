@@ -157,7 +157,8 @@ def test_ui_command_runs_the_page_on_the_given_port():
 
     command = ui_command(8080)
     assert command[1:4] == ["-m", "streamlit", "run"]
-    assert command[4].endswith("ui/app.py") and Path(command[4]).is_file()
+    # as_posix: the path has backslashes on Windows.
+    assert Path(command[4]).as_posix().endswith("ui/app.py") and Path(command[4]).is_file()
     assert command[command.index("--server.port") + 1] == "8080"
     assert command[command.index("--server.address") + 1] == "0.0.0.0"
 

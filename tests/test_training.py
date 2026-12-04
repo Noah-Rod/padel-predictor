@@ -586,10 +586,13 @@ def test_the_first_promotion_is_decided_where_the_provider_has_a_rating(
     from padel_predictor.common import storage
 
     config = small_window_config
-    # The provider rates every fourth match, and is clearly better there.
+    # The provider rates one match in twenty and is nearly always right there. On
+    # all matches its log loss is then about 0.66, close to a coin flip, which any
+    # fitted model beats whatever the sample of the day looks like.
+    config.training.promotion.min_comparison_rows = 5
     won = features["team_a_won"].astype("float64")
-    every_fourth = pd.Series(np.arange(len(features)) % 4 == 0, index=features.index)
-    features = features.assign(provider_elo_prob=(0.25 + 0.5 * won).where(every_fourth))
+    rated_rows = pd.Series(np.arange(len(features)) % 20 == 0, index=features.index)
+    features = features.assign(provider_elo_prob=(0.02 + 0.96 * won).where(rated_rows))
     storage.write_snapshot(features, settings.feature_store_uri, storage.FEATURES)
 
     result = pipeline.run(settings=settings, config=config, register=True)
