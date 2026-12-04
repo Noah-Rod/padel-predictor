@@ -10,6 +10,7 @@ developer all start the same code the same way::
     padel ablation
     padel training-window
     padel elo-k
+    padel ranking-lag
     padel inference-pipeline
     padel monitor
     padel matchup --team-a "Player 01,Player 02" --team-b "Player 03,Player 04"
@@ -137,6 +138,18 @@ def elo_k(
     from padel_predictor.training import experiments
 
     typer.echo(experiments.run_elo_k(track=track).to_markdown())
+
+
+@app.command("ranking-lag")
+def ranking_lag(
+    track: bool = typer.Option(
+        True, "--track/--no-track", help="Log every variant as a run (never as a model)."
+    ),
+) -> None:
+    """Rebuild the features with each publication lag in ranking_lag.days and compare them."""
+    from padel_predictor.training import experiments
+
+    typer.echo(experiments.run_ranking_lag(track=track).to_markdown())
 
 
 @app.command("inference-pipeline")

@@ -107,6 +107,12 @@ training:
     # the test set only shows what the choice is worth.
     factors: [12, 16, 20, 24, 32, 40, 48, 64]
     validation_folds: 4
+  ranking_lag:
+    # `padel ranking-lag` rebuilds the features with each of these values for
+    # features.rankings_publication_lag_days and compares them with the current
+    # one. The lag is set by the measured publication delay, not by this table:
+    # the experiment shows what a change does to the model before it is made.
+    days: [1, 2, 3, 7]
 
 inference:
   # How far ahead the batch inference pipeline looks for unplayed matches.

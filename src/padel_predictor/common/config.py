@@ -180,6 +180,12 @@ class EloKConfig(BaseModel):
     validation_folds: int = 4
 
 
+class RankingLagConfig(BaseModel):
+    # `padel ranking-lag` rebuilds the features with each of these values for
+    # features.rankings_publication_lag_days.
+    days: list[float] = Field(default_factory=lambda: [1.0, 2.0, 3.0, 7.0])
+
+
 class TrainingConfig(BaseModel):
     test_fraction: float = 0.2
     min_training_rows: int = 200
@@ -190,6 +196,7 @@ class TrainingConfig(BaseModel):
     ablation: AblationConfig = Field(default_factory=AblationConfig)
     training_window: TrainingWindowConfig = Field(default_factory=TrainingWindowConfig)
     elo_k: EloKConfig = Field(default_factory=EloKConfig)
+    ranking_lag: RankingLagConfig = Field(default_factory=RankingLagConfig)
 
 
 class InferenceConfig(BaseModel):

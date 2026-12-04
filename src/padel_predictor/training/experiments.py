@@ -23,6 +23,11 @@ whose interval lies above zero means the variant is worse than the reference.
     the test set: the test columns only show what the choice is worth. The
     report also gives the paired interval of the chosen K against the current
     one on the validation matches, so a pick within noise is named as one.
+``ranking-lag``
+    Rebuilds the features with each value in ``training.ranking_lag.days`` for
+    ``features.rankings_publication_lag_days``. Reference: the current lag. It
+    picks nothing: the lag follows the measured publication delay, and the
+    experiment shows what a change does to the model and to the provider's bar.
 
 Each variant is a tracked run (the experiment is its job type and tag), so they
 sit next to each other in W&B. No variant is logged as a model or promoted.
@@ -65,6 +70,7 @@ logger = get_logger(__name__)
 ABLATION = "ablation"
 TRAINING_WINDOW = "training-window"
 ELO_K = "elo-k"
+RANKING_LAG = "ranking-lag"
 
 
 @dataclass(frozen=True)
@@ -82,6 +88,8 @@ class Variant:
     dropped: str | None = None
     months: int | None = None
     elo_k: float | None = None
+    #: Days after its label date a ranking snapshot counts as published (``ranking-lag``).
+    lag_days: float | None = None
     #: Log loss on the validation folds inside the training period (``elo-k``).
     validation_log_loss: float | None = None
     #: Log loss of the in-house Elo alone on the test matches the provider rates.
@@ -203,6 +211,7 @@ def _track(experiment: str, variant: Variant, split: Split, settings: Settings) 
                 "dropped": variant.dropped or "",
                 "train_months": variant.months or "",
                 "elo_k": variant.elo_k or "",
+                "ranking_lag_days": variant.lag_days or "",
                 "train_rows": variant.train_rows,
                 "train_start": variant.train_start,
                 "test_rows": len(split.x_test),
@@ -448,3 +457,77 @@ def run_elo_k(
     return _report(
         ELO_K, f"K = {current:g}", variants, reference_split, settings, track, selection=selection
     )
+
+
+def run_ranking_lag(
+    settings: Settings | None = None,
+    config: PipelineConfig | None = None,
+    track: bool = True,
+) -> ExperimentReport:
+    """The model on features built with each publication lag for ranking snapshots.
+
+    The features are rebuilt from the raw matches and rankings in the store by
+    :func:`~padel_predictor.common.features.build_feature_frame`, with only
+    ``rankings_publication_lag_days`` changed. A shorter lag gives every match
+    fresher ranking points and a fresher provider Elo, so both the model and
+    the bar it is held to move; each variant is scored against the provider on
+    the matches the provider rates under that lag. The split is the same
+    matches for every lag, so the variants are paired.
+
+    The lag itself is set by the measured publication delay
+    (``padel data-report``), not picked here: a lag shorter than the delay would
+    hand a match a ranking that did not exist yet, however well it scored.
+    """
+    settings = settings or get_settings()
+    config = config or get_pipeline_config()
+    current = config.features.rankings_publication_lag_days
+    if current is None:
+        raise ValueError(
+            "features.rankings_publication_lag_days is null: the stored publication "
+            "times are used, so there is no lag to vary"
+        )
+    current = float(current)
+    lags = sorted({float(d) for d in config.training.ranking_lag.days} | {current})
+    if any(d < 0 for d in lags):
+        raise ValueError(f"ranking_lag.days must not be negative, got {lags}")
+
+    raw = storage.read_dataset(settings.feature_store_uri, storage.RAW_MATCHES)
+    if raw.empty:
+        raise RuntimeError(
+            f"no raw matches under {settings.feature_store_uri!r}; run the feature pipeline first"
+        )
+    history = deduplicate_matches(raw)
+    rankings = deduplicate_rankings(
+        storage.read_dataset(settings.feature_store_uri, storage.RAW_RANKINGS)
+    )
+
+    splits: dict[float, Split] = {}
+    for days in lags:
+        feature_config = config.features.model_copy(update={"rankings_publication_lag_days": days})
+        features = build_feature_frame(history, feature_config, rankings=rankings)
+        splits[days] = time_split(features, config.training.test_fraction)
+    reference_split = splits[current]
+    for days, split in splits.items():
+        # The lag changes feature values only; the matches on each side must not move.
+        if not split.meta_test["match_id"].equals(reference_split.meta_test["match_id"]):
+            raise RuntimeError(f"a lag of {days:g} days changed which matches are in the test set")
+
+    everything = np.ones(len(reference_split.y_train), dtype=bool)
+
+    def label(days: float) -> str:
+        return f"{days:g} day" + ("" if days == 1 else "s")
+
+    def score(days: float, reference: np.ndarray | None) -> tuple[Variant, np.ndarray]:
+        return _fit_and_score(
+            splits[days],
+            label(days),
+            FEATURE_COLUMNS,
+            everything,
+            config,
+            reference,
+            lag_days=days,
+        )
+
+    reference, proba = score(current, None)
+    variants = [reference] + [score(days, proba)[0] for days in lags if days != current]
+    return _report(RANKING_LAG, label(current), variants, reference_split, settings, track)

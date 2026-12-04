@@ -172,6 +172,7 @@ uv run padel training-pipeline
 uv run padel ablation         # retrain without partnership, form, rest in turn
 uv run padel training-window  # fit only on the last N months before the test set
 uv run padel elo-k            # rebuild the features with other K-factors for the in-house Elo
+uv run padel ranking-lag      # rebuild the features with other publication lags for the rankings
 
 # 3. Inference pipeline: predict the upcoming fixtures
 uv run padel inference-pipeline

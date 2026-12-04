@@ -252,3 +252,74 @@ def test_a_k_factor_must_be_positive_and_the_store_must_hold_matches(settings, k
     k_config.training.elo_k.factors = [0]
     with pytest.raises(ValueError, match="positive"):
         experiments.run_elo_k(settings=settings, config=k_config, track=False)
+
+
+# --------------------------------------------------------------------------- #
+# Ranking publication lag
+# --------------------------------------------------------------------------- #
+@pytest.fixture
+def lag_config(config):
+    config = config.model_copy(deep=True)
+    config.features.rankings_publication_lag_days = 7
+    config.training.ranking_lag.days = [1, 3]
+    return config
+
+
+@pytest.fixture
+def stored_history(settings, config):
+    """Matches and weekly rankings from the sample source, as a backfill stores them."""
+    import datetime as dt
+
+    from padel_predictor.features import pipeline as feature_pipeline
+
+    end = dt.datetime.now(dt.UTC).date() - dt.timedelta(days=1)
+    feature_pipeline.backfill(end - dt.timedelta(days=200), end, settings=settings, config=config)
+
+
+def test_each_lag_is_a_variant_next_to_the_current_one(settings, lag_config, stored_history):
+    report = experiments.run_ranking_lag(settings=settings, config=lag_config, track=False)
+
+    # The lag in features.rankings_publication_lag_days is the reference.
+    assert [v.lag_days for v in report.variants] == [7.0, 1.0, 3.0]
+    assert [v.label for v in report.variants] == ["7 days", "1 day", "3 days"]
+    assert report.reference == "7 days"
+    assert report.variants[0].vs_reference is None
+    for variant in report.variants[1:]:
+        assert variant.vs_reference["ci_low"] <= variant.vs_reference["ci_high"]
+    # Every variant is fitted and tested on the same matches.
+    assert len({v.train_rows for v in report.variants}) == 1
+    assert "nan" not in report.to_markdown()
+
+
+def test_a_shorter_lag_gives_the_matches_fresher_rankings(settings, lag_config, stored_history):
+    """The experiment must really rebuild the features, not reuse the stored ones."""
+    report = experiments.run_ranking_lag(settings=settings, config=lag_config, track=False)
+
+    week, day = report.variants[0], report.variants[1]
+    assert day.metrics != week.metrics
+    assert day.vs_provider != week.vs_provider
+
+
+def test_lag_runs_are_tracked_under_their_own_experiment(settings, lag_config, stored_history):
+    experiments.run_ranking_lag(settings=settings, config=lag_config, track=True)
+
+    root = Path(settings.local_registry_dir)
+    records = [json.loads(p.read_text()) for p in (root / "runs").glob("*.json")]
+    assert sorted(r["name"] for r in records) == [
+        "ranking-lag-1-day",
+        "ranking-lag-3-days",
+        "ranking-lag-7-days",
+    ]
+    assert {r["tags"]["experiment"] for r in records} == {"ranking-lag"}
+    assert not (root / settings.registered_model_name).exists()
+
+
+def test_a_lag_cannot_be_varied_when_stored_times_are_used(settings, lag_config, stored_history):
+    lag_config.features.rankings_publication_lag_days = None
+    with pytest.raises(ValueError, match="no lag to vary"):
+        experiments.run_ranking_lag(settings=settings, config=lag_config, track=False)
+
+    lag_config.features.rankings_publication_lag_days = 7
+    lag_config.training.ranking_lag.days = [-1]
+    with pytest.raises(ValueError, match="must not be negative"):
+        experiments.run_ranking_lag(settings=settings, config=lag_config, track=False)
