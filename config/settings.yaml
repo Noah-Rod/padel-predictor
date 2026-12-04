@@ -42,12 +42,15 @@ features:
   # The provider gives no publication time for a ranking snapshot. Every
   # snapshot therefore counts as published this many days after the date it is
   # labelled with -- the same rule for backfilled history and for the daily run,
-  # so training and serving see rankings of the same age. 7 keeps a snapshot
-  # labelled with a tournament week out of that week's matches. It is an
-  # assumption until measured: `padel data-report` lists when each weekly
-  # ranking was first seen by a live run; set this to the delay it shows.
+  # so training and serving see rankings of the same age. Measured, not
+  # assumed: `padel data-report` lists when each weekly ranking was first seen
+  # by a live run. The rankings dated 09.11 to 30.11.2026 were all there at the
+  # daily run on their own Monday, 0.5 to 0.6 days after their date, so a
+  # ranking counts from the next day. It was 7 until 04.12.2026; `padel
+  # ranking-lag` showed no measurable difference for the model. Raise it if the
+  # data report ever warns that a ranking appeared later than this.
   # null joins on the publication time as stored (a source that provides one).
-  rankings_publication_lag_days: 7
+  rankings_publication_lag_days: 1
   # Ordinal encoding of the tour tier; unknown tiers fall back to 0.
   tier_levels:
     major: 4

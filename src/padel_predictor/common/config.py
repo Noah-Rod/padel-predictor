@@ -130,7 +130,7 @@ class FeatureConfig(BaseModel):
     # A ranking snapshot counts as published this many days after its label
     # date, in a backfill and in a live run alike. None joins on the
     # publication time as stored.
-    rankings_publication_lag_days: float | None = 7.0
+    rankings_publication_lag_days: float | None = 1.0
     tier_levels: dict[str, int] = Field(default_factory=dict)
 
 

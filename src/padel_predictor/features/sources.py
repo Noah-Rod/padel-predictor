@@ -481,7 +481,7 @@ class HttpMatchSource:
         latest snapshot, which is stored as first seen *now*. The publication
         rule of the features never dates it before its label date plus the lag,
         nor, when it is read more than a week after that date, before now: with
-        the default lag of seven days it joins only onto matches after this run.
+        a lag of seven days it joins only onto matches after this run.
         """
         if start > end:
             raise ValueError(f"start {start} is after end {end}")

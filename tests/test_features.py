@@ -211,6 +211,7 @@ def test_a_live_snapshot_joins_at_the_same_time_as_a_backfilled_one(feature_conf
 
 
 def test_a_snapshot_seen_live_is_not_used_before_its_date_plus_the_lag(feature_config):
+    feature_config = feature_config.model_copy(update={"rankings_publication_lag_days": 7})
     row = build_feature_frame(
         _thursday_match(), feature_config, rankings=_stored_as(SEEN_LIVE)
     ).iloc[0]
@@ -228,6 +229,18 @@ def test_a_measured_lag_applies_to_backfilled_snapshots_too(feature_config):
     two_days = feature_config.model_copy(update={"rankings_publication_lag_days": 2})
     row = build_feature_frame(_thursday_match(), two_days, rankings=_stored_as(BACKFILLED)).iloc[0]
     assert row["ranking_published_at"] == pd.Timestamp("2026-01-07T00:00:00Z")
+
+
+def test_the_configured_lag_is_the_measured_one_day(feature_config):
+    """Four weekly rankings were seen by a live run 0.5 to 0.6 days after their
+    date (data reports up to 01.12.2026), so a ranking counts from the next day:
+    the Thursday match gets the ranking dated that Monday, stored either way."""
+    assert feature_config.rankings_publication_lag_days == 1
+    for stored in (BACKFILLED, SEEN_LIVE):
+        row = build_feature_frame(
+            _thursday_match(), feature_config, rankings=_stored_as(stored)
+        ).iloc[0]
+        assert row["ranking_published_at"] == pd.Timestamp("2026-01-06T00:00:00Z")
 
 
 def test_a_snapshot_first_seen_long_after_its_date_keeps_that_time(feature_config):
